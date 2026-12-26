@@ -1,0 +1,10 @@
+# Build outputs (os.img is kept so the repo can be run without NASM)
+boot.bin
+kernel.bin
+kernel.lst
+
+# Asset generator previews
+_preview.png
+icons_preview.png
+__pycache__/
+*.pyc
