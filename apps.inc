@@ -327,10 +327,10 @@ app_paint_toolbar:
     push dword 0x0038BDF8
     push dword 30
     push dword 30
+    push dword 5
     mov eax, [pt_sx]
     sub eax, 2
     push eax
-    push dword 5
     push dword [paint_bh]
     push dword [paint_bw]
     push dword [paint_buf]
@@ -2607,9 +2607,9 @@ app_settings:
 .s_w0:
     push esi
     push dword s_wall_mid
-    push dword 132
+    push dword 112               ; chip width
     push dword SET_ROW_Y0
-    push dword 104
+    push dword 124               ; chip x (clear of the "Wallpaper" label)
     call set_chip
     add esp, 20
     xor esi, esi
@@ -2784,7 +2784,7 @@ app_settings_click:
     jge .sk_row1
     mov dword [settings_sel], 0
     mov eax, [click_lx]
-    cmp eax, 132
+    cmp eax, 124
     jl .sc_done
     cmp eax, 236
     jl .sk_w0
@@ -2962,7 +2962,7 @@ calc_fr     dd 0
 calc_tmp    times 16 db 0
 calc_buf    times 32 db 0
 calc_opbuf  db ' ', '?', 0
-calc_opsym  db 0, ' ', '+', '-', 'x', '/'
+calc_opsym  db 0, '+', '-', 'x', '/'
 calc_digits db 0,0,0,0, 7,8,9,0, 4,5,6,0, 1,2,3,0, 0,0,0
 calc_digmap db 16,12,13,14,8,9,10,4,5,6
 calc_keys:
@@ -3335,6 +3335,7 @@ app_calc:
     jne .ac_nohist
     mov eax, [calc_acc]
     call calc_dec_for
+    mov eax, [calc_acc]         ; calc_dec_for clobbers EAX: reload the value
     call calc_fmt
     push dword calc_buf
     push dword font_ui
@@ -3473,7 +3474,8 @@ app_calc_click:
     cmp ebx, 4
     jne .acc_narrow
     cmp ecx, 2
-    jne .acc_narrow
+    jb .acc_row4
+    ; "=" spans the col-2 and col-3 cells (wide key)
     cmp edx, CALC_BW*2 + CALC_BGAP
     jae .acc_ret
     mov ebx, 18
