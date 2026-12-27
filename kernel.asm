@@ -42,6 +42,17 @@ pm_start:
     mov ss, ax
     mov esp, 0x0009F000
 
+    ; enable SSE2 (CR0.EM=0, CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1):
+    ; fill_rect / blit_rect use 16-byte movdqu stores for speed.
+    mov eax, cr0
+    and eax, ~(1 << 2)
+    or eax, (1 << 1)
+    mov cr0, eax
+    mov eax, cr4
+    or eax, (1 << 9) | (1 << 10)
+    mov cr4, eax
+    fninit
+
     call init_video
     call init_wheel32
     call init_timebase
@@ -219,7 +230,7 @@ test_screen:
     add esp, 32
     ret
 
-s_test_title db "DemoOS 2.0", 0
+s_test_title db "DemoOS 2.1", 0
 s_test_ui    db "UI font: The quick brown fox jumps over the lazy dog! 0123456789", 0
 s_test_bold  db "Bold font: Welcome to the Retro Art & Sound Operating System!", 0
 s_test_mono  db "Mono: demoos> help  |  VBE 1280x800x32 linear framebuffer", 0

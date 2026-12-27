@@ -5,10 +5,12 @@
 ; =====================================================================
 
 HORIZON   equ 470
-SM_W      equ 300
-SM_ITEMS  equ 8
-SM_ITEM_H equ 44
-SM_H      equ SM_ITEMS*SM_ITEM_H + 12
+SM_W      equ 320
+SM_ITEMS  equ 10
+SM_ITEM_H equ 42
+SM_HDR    equ 48
+SM_SEP    equ 6
+SM_H      equ SM_HDR + 8*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
 SM_X      equ 8
 SM_Y      equ PANEL_Y - SM_H
 
@@ -35,10 +37,14 @@ g_sR db 0
 g_sG db 0
 g_sB db 0
 start_menu_open db 0
+sm_hover        dd -1               ; hovered start-menu row (-1 none)
+start_hover     db 0                ; mouse over start button
+hover_icon      dd -1               ; hovered desktop icon (-1 none)
 drag_win        dd -1
 drag_ox         dd 0
 drag_oy         dd 0
 cascade_n       dd 0
+next_win_id     dd 0               ; stable taskbar ordering
 win_count       dd 0
 scene_dirty     db 1
 prev_cx         dd 0
@@ -61,19 +67,19 @@ clock_ctr       dd 0
 
 win_table: times MAX_WIN*W_SIZE db 0
 
-; desktop icons (6), parallel arrays
-desk_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_SETTINGS, APP_ABOUT
-desk_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_SETTINGS, ICON_ABOUT
-desk_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_settings, s_lbl_about
-desk_n          equ 6
+; desktop icons (8), parallel arrays
+desk_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT
+desk_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT
+desk_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about
+desk_n          equ 8
 DI_X equ 40
-DI_Y0 equ 40
-DI_STEP equ 92
+DI_Y0 equ 26
+DI_STEP equ 90
 
-; start menu items
-sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_SETTINGS, APP_ABOUT, 200, 201
-sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_SETTINGS, ICON_ABOUT, ICON_RESTART, ICON_SHUTDOWN
-sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_settings, s_lbl_about, s_lbl_restart, s_lbl_shutdown
+; start menu items (first 8 are apps, last 2 are actions after a separator)
+sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, 200, 201
+sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_RESTART, ICON_SHUTDOWN
+sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_restart, s_lbl_shutdown
 
 ; cascade positions (index 0..7)
 casc_x: dd 150,186,222,258,294,330,366,150
@@ -99,20 +105,20 @@ copy_rect:
 
 ; ---------------------------------------------------------------------
 ; wallpaper palettes (index = g_wall): start colour + range to horizon
-wall_r0    db 18, 6, 40
-wall_r1    db 182, 30, 170
-wall_g0    db 14, 30, 18
-wall_g1    db 56, 150, 86
-wall_b0    db 46, 70, 70
-wall_b1    db 64, 150, 20
-wall_floor dd 0x000C081A, 0x00070F1E, 0x00140A14
+wall_r0    db 18, 6, 40, 20
+wall_r1    db 182, 30, 170, 10
+wall_g0    db 14, 30, 18, 10
+wall_g1    db 56, 150, 86, 180
+wall_b0    db 46, 70, 70, 58
+wall_b1    db 64, 150, 20, 82
+wall_floor dd 0x000C081A, 0x00070F1E, 0x00140A14, 0x000A1218
 
 sky_col:
     push ecx
     push edx
     push ebx
     movzx ebx, byte [g_wall]
-    cmp ebx, 2
+    cmp ebx, 3
     jbe .sc_wok
     xor ebx, ebx
 .sc_wok:
@@ -171,7 +177,7 @@ gen_wallpaper:
     jb .gw_sky
 .gw_floor:
     mov edx, [g_wall]
-    cmp edx, 2
+    cmp edx, 3
     jbe .gw_fok
     xor edx, edx
 .gw_fok:
@@ -444,10 +450,54 @@ damage_menu:
 ;  scene.  The clock text is drawn separately (it changes every second).
 ; ---------------------------------------------------------------------
 draw_panel_bg:
-    fill_rect_call BG_BASE, SCREEN_W, SCREEN_H, 0, PANEL_Y, SCREEN_W, PANEL_H, 0x00141A33
+    ; vertical gradient panel: (23,33,66) top -> (12,17,35) bottom
+    xor ebx, ebx
+.dpb_r:
+    mov eax, ebx
+    imul eax, eax, 255
+    xor edx, edx
+    mov ecx, PANEL_H-1
+    div ecx
+    mov esi, eax               ; t = 0..255
+    mov ecx, 255
+    mov dword [dpb_c], 0
+    ; blue channel (low byte): 66 -> 35
+    mov eax, esi
+    imul eax, eax, 31
+    xor edx, edx
+    div ecx
+    mov edx, 66
+    sub edx, eax
+    mov [dpb_c], dl
+    ; green channel: 33 -> 17
+    mov eax, esi
+    imul eax, eax, 16
+    xor edx, edx
+    div ecx
+    mov edx, 33
+    sub edx, eax
+    shl edx, 8
+    or [dpb_c], edx
+    ; red channel (bits 16..23): 23 -> 12
+    mov eax, esi
+    imul eax, eax, 11
+    xor edx, edx
+    div ecx
+    mov edx, 23
+    sub edx, eax
+    shl edx, 16
+    or [dpb_c], edx
+    mov eax, ebx
+    add eax, PANEL_Y
+    mov [dpb_y], eax
+    fill_rect_call BG_BASE, SCREEN_W, SCREEN_H, 0, [dpb_y], SCREEN_W, 1, [dpb_c]
+    inc ebx
+    cmp ebx, PANEL_H
+    jb .dpb_r
     fill_rect_call BG_BASE, SCREEN_W, SCREEN_H, 0, PANEL_Y, SCREEN_W, 2, 0x0038BDF8
-    sprite_blit_call icons32, BG_BASE, SCREEN_W, SCREEN_H, 12, PANEL_Y+9, 32, 32
     ret
+dpb_c dd 0
+dpb_y dd 0
 
 draw_cursor:
     mov eax, [mouse_x]
@@ -510,6 +560,108 @@ di_sx  dd 0
 di_sy  dd 0
 
 ; ---------------------------------------------------------------------
+;  draw_icon_hover_rc: soft hover card behind the desktop icon under the
+;  pointer (icon + label redrawn on top).  Drawn into the clipped rect.
+; ---------------------------------------------------------------------
+draw_icon_hover_rc:
+    push ebx
+    mov eax, [hover_icon]
+    cmp eax, 0
+    jl .dih_ret
+    cmp eax, desk_n
+    jae .dih_ret
+    mov [dih_i], eax
+    imul eax, eax, DI_STEP
+    add eax, DI_Y0
+    mov [dih_iy], eax
+    mov eax, 22
+    sub eax, [rc_x]
+    mov [dih_x], eax
+    mov eax, [dih_iy]
+    sub eax, 5
+    sub eax, [rc_y]
+    mov [dih_y], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dih_x], [dih_y], 84, 84, 0x002E3E60
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dih_x], [dih_y], 84, 2, 0x004C6A9A
+    ; icon
+    mov ebx, [dih_i]
+    movzx eax, byte [desk_icon_ids + ebx]
+    imul eax, eax, 48*48*4
+    add eax, icons48
+    mov [dih_p], eax
+    mov eax, DI_X
+    sub eax, [rc_x]
+    mov [dih_x], eax
+    mov eax, [dih_iy]
+    sub eax, [rc_y]
+    mov [dih_y], eax
+    sprite_blit_call [dih_p], [rc_ptr], [rc_w], [rc_h], [dih_x], [dih_y], 48, 48
+    ; label (centred under icon, with soft shadow)
+    mov ebx, [dih_i]
+    mov eax, ebx
+    shl eax, 2
+    add eax, desk_labels
+    mov eax, [eax]
+    mov [dih_lbl], eax
+    push eax
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, 48
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, DI_X
+    sub ecx, [rc_x]
+    mov [dih_x], ecx
+    mov eax, [dih_iy]
+    add eax, 52
+    sub eax, [rc_y]
+    mov [dih_y], eax
+    mov eax, [dih_x]
+    inc eax
+    mov [dih_tx], eax
+    mov eax, [dih_y]
+    inc eax
+    mov [dih_ty], eax
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [dih_tx], [dih_ty], 0x000A0F1E, [dih_lbl]
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [dih_x], [dih_y], 0x00FFFFFF, [dih_lbl]
+.dih_ret:
+    pop ebx
+    ret
+dih_i dd 0
+dih_iy dd 0
+dih_x dd 0
+dih_y dd 0
+dih_tx dd 0
+dih_ty dd 0
+dih_p dd 0
+dih_lbl dd 0
+
+; hover_damage_box: EBX = desktop icon index -> damage its hover box
+hover_damage_box:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    mov eax, ebx
+    imul eax, eax, DI_STEP
+    add eax, DI_Y0
+    mov ebx, eax
+    lea eax, [ebx + 79]
+    push eax                 ; y1
+    push dword 106           ; x1
+    lea eax, [ebx - 5]
+    push eax                 ; y0
+    push dword 22            ; x0
+    call damage_add
+    add esp, 16
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; ---------------------------------------------------------------------
 ;  app_title_ptr: EAX = app_id -> EAX = title string ptr
 ; ---------------------------------------------------------------------
 app_title_ptr:
@@ -538,7 +690,59 @@ app_title_ptr:
     mov eax, s_ttl_settings
     ret
 .at5:
+    cmp eax, APP_ABOUT
+    jne .at6
     mov eax, s_ttl_about
+    ret
+.at6:
+    cmp eax, APP_CALC
+    jne .at7
+    mov eax, s_ttl_calc
+    ret
+.at7:
+    mov eax, s_ttl_cal
+    ret
+
+; ---------------------------------------------------------------------
+;  app_icon_id: EAX = app_id -> EAX = icon id (for title bar / taskbar)
+; ---------------------------------------------------------------------
+app_icon_id:
+    cmp eax, APP_TERM
+    jne .ai1
+    mov eax, ICON_TERM
+    ret
+.ai1:
+    cmp eax, APP_PAINT
+    jne .ai2
+    mov eax, ICON_PAINT
+    ret
+.ai2:
+    cmp eax, APP_MUSIC
+    jne .ai3
+    mov eax, ICON_MUSIC
+    ret
+.ai3:
+    cmp eax, APP_DEMOS
+    jne .ai4
+    mov eax, ICON_DEMOS
+    ret
+.ai4:
+    cmp eax, APP_CALC
+    jne .ai5
+    mov eax, ICON_CALC
+    ret
+.ai5:
+    cmp eax, APP_CAL
+    jne .ai6
+    mov eax, ICON_CAL
+    ret
+.ai6:
+    cmp eax, APP_SETTINGS
+    jne .ai7
+    mov eax, ICON_SETTINGS
+    ret
+.ai7:
+    mov eax, ICON_ABOUT
     ret
 
 ; ---------------------------------------------------------------------
@@ -566,6 +770,7 @@ open_window:
     mov byte [edi + W_MIN], 0      ; un-minimise
     call focus_window              ; activates it (damages title bars)
     call damage_win                ; body becomes visible again
+    call damage_taskbar
     jmp .ow_done
 .ow_ennext:
     inc esi
@@ -622,47 +827,24 @@ open_window:
     ; size + buffer
     mov dword [edi + W_W], 640
     mov dword [edi + W_H], 440
-    mov ecx, esi
-    imul ecx, ecx, WIN_STRIDE
-    add ecx, WIN_BASE
-    mov [edi + W_BUF], ecx
+    push edi
+    call find_free_buf
+    pop edi
+    mov [edi + W_BUF], eax
     ; app + title
     mov [edi + W_APP], bl
     mov eax, ebx
     call app_title_ptr
     mov [edi + W_TITLE], eax
+    ; stable creation id (taskbar buttons keep their order when raised)
+    inc dword [next_win_id]
+    mov eax, [next_win_id]
+    mov [edi + W_ID], eax
     ; flags: open, not min
     mov byte [edi + W_OPEN], 1
     mov byte [edi + W_MIN], 0
-    ; deactivate all (damage title bar of a previously active window),
-    ; then activate this one
-    xor ecx, ecx
-.ow_deact:
-    cmp ecx, MAX_WIN
-    jae .ow_deact_done
-    mov edx, ecx
-    imul edx, edx, W_SIZE
-    add edx, win_table
-    cmp byte [edx + W_ACTIVE], 0
-    je .ow_deact_next
-    mov byte [edx + W_ACTIVE], 0
-    cmp byte [edx + W_OPEN], 0
-    je .ow_deact_next
-    cmp byte [edx + W_MIN], 0
-    jne .ow_deact_next
-    push ecx
-    push edx
-    push edi
-    mov edi, edx
-    call damage_win_title
-    pop edi
-    pop edx
-    pop ecx
-.ow_deact_next:
-    inc ecx
-    jmp .ow_deact
-.ow_deact_done:
-    mov byte [edi + W_ACTIVE], 1
+    ; raise to the top slot, deactivate all others and activate this one
+    call focus_window
     ; render content into buffer
     mov eax, [edi + W_APP]
     push eax                      ; app_id
@@ -676,37 +858,175 @@ open_window:
     call render_window
     add esp, 16
     call damage_win
+    call damage_taskbar
     pop edi
     pop esi
     pop ebx
     pop ebp
     ret
 
+; activate_top: if no window is currently active, activate the topmost
+; open, non-minimised window and damage its title bar. Preserves regs.
+activate_top:
+    push eax
+    push ecx
+    push edx
+    push edi
+    xor ecx, ecx
+.at_chk:
+    cmp ecx, MAX_WIN
+    jae .at_scan
+    mov edx, ecx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp byte [edx + W_ACTIVE], 0
+    jne .at_done
+    inc ecx
+    jmp .at_chk
+.at_scan:
+    mov ecx, MAX_WIN
+.at_lp:
+    dec ecx
+    js .at_done
+    mov edx, ecx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp byte [edx + W_OPEN], 0
+    je .at_lp
+    cmp byte [edx + W_MIN], 0
+    jne .at_lp
+    mov byte [edx + W_ACTIVE], 1
+    mov edi, edx
+    call damage_win_title
+    jmp .at_done
+.at_done:
+    pop edi
+    pop edx
+    pop ecx
+    pop eax
+    ret
+
 ; close_window: EDI = window struct
 close_window:
+    push edi
     call damage_win
     mov byte [edi + W_OPEN], 0
+    mov byte [edi + W_ACTIVE], 0
     cmp byte [edi + W_APP], APP_MUSIC
     jne .cw_done
     mov byte [mus_on], 0
     call stop_speaker
 .cw_done:
+    call activate_top
+    call damage_taskbar
+    pop edi
     ret
 
 ; focus_window: EDI = window struct. Activates it and deactivates the
 ; others; only the affected title bars are damaged (no full repaint).
-focus_window:
-    cmp byte [edi + W_ACTIVE], 0
-    jne .fw_ret
-    push esi
+; find_free_buf: -> EAX = a window buffer base not used by any open window.
+; (Window structs can be swapped between slots to change z-order, so W_BUF
+; is no longer derived from the slot index when a window is created.)
+find_free_buf:
+    push ebx
+    push ecx
     push edx
-    xor esi, esi
-.fw:
-    cmp esi, MAX_WIN
-    jae .fw_done
-    mov edx, esi
+    push esi
+    push edi
+    xor ebx, ebx
+.ffb_cand:
+    cmp ebx, MAX_WIN
+    jae .ffb_fallback
+    mov esi, ebx
+    imul esi, esi, WIN_STRIDE
+    add esi, WIN_BASE
+    xor ecx, ecx
+.ffb_win:
+    cmp ecx, MAX_WIN
+    jae .ffb_found
+    mov edx, ecx
     imul edx, edx, W_SIZE
     add edx, win_table
+    cmp byte [edx + W_OPEN], 0
+    je .ffb_next
+    cmp [edx + W_BUF], esi
+    je .ffb_next_cand
+.ffb_next:
+    inc ecx
+    jmp .ffb_win
+.ffb_next_cand:
+    inc ebx
+    jmp .ffb_cand
+.ffb_found:
+    mov eax, esi
+    jmp .ffb_ret
+.ffb_fallback:
+    mov eax, WIN_BASE
+.ffb_ret:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; focus_window: EDI = window struct.  Raises the window to the top of the
+; z-order (highest open slot, swapping the whole 32-byte struct including
+; W_BUF), clears W_ACTIVE on the other windows, sets it on this one.
+; Returns EDI = the window's new slot pointer, EAX = its new slot index.
+focus_window:
+    push esi
+    push edx
+    push ecx
+    push ebx
+    mov ebx, MAX_WIN - 1
+.fw_hi:
+    mov edx, ebx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp byte [edx + W_OPEN], 0
+    jne .fw_hi_found
+    dec ebx
+    jns .fw_hi
+    xor ebx, ebx
+    mov edx, win_table
+.fw_hi_found:
+    cmp edx, edi
+    je .fw_raised
+    ; swap [edi] <-> [edx]
+    mov esi, edi
+    mov ecx, W_SIZE/4
+.fw_swap:
+    mov eax, [esi]
+    xchg eax, [edx]
+    mov [esi], eax
+    add esi, 4
+    add edx, 4
+    dec ecx
+    jnz .fw_swap
+    ; new slot pointer
+    mov eax, ebx
+    imul eax, eax, W_SIZE
+    add eax, win_table
+    ; damage the old slot (now holds the other window) and the new slot
+    push eax
+    call damage_win
+    pop eax
+    push eax
+    mov edi, eax
+    call damage_win
+    pop eax
+    mov edi, eax
+.fw_raised:
+    xor ecx, ecx
+.fw_lp:
+    cmp ecx, MAX_WIN
+    jae .fw_done
+    mov edx, ecx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp edx, edi
+    je .fw_next
     cmp byte [edx + W_ACTIVE], 0
     je .fw_next
     mov byte [edx + W_ACTIVE], 0
@@ -714,19 +1034,25 @@ focus_window:
     je .fw_next
     cmp byte [edx + W_MIN], 0
     jne .fw_next
+    push ecx
+    push edx
     push edi
     mov edi, edx
     call damage_win_title
     pop edi
+    pop edx
+    pop ecx
 .fw_next:
-    inc esi
-    jmp .fw
+    inc ecx
+    jmp .fw_lp
 .fw_done:
     mov byte [edi + W_ACTIVE], 1
-    call damage_win_title
+    call damage_taskbar
+    mov eax, ebx
+    pop ebx
+    pop ecx
     pop edx
     pop esi
-.fw_ret:
     ret
 
 ; ---------------------------------------------------------------------
@@ -771,10 +1097,10 @@ draw_desktop_clock_rc:
     add ecx, [ddc_tw]
     add ecx, 14
     mov [ddc_sx], ecx
-    ; vertical layout (time 112px ink 42..122, seconds 30px ink 12..33,
-    ; date 20px ink 7..27): block ink 510..630 centred in DCLK 470..670
+    ; vertical layout (time 112px ink 42..122, seconds 32px ink 12..35,
+    ; date 21px ink 7..28): block ink 510..631 centred in DCLK 470..670
     mov dword [ddc_ty], DCLK_Y0 - 2
-    mov dword [ddc_sy], DCLK_Y0 + 87
+    mov dword [ddc_sy], DCLK_Y0 + 85
     mov dword [ddc_dy], DCLK_Y0 + 133
     ; date centred
     push dword datebuf
@@ -1020,12 +1346,20 @@ draw_windows_rc:
     mov eax, [edi + W_Y]
     cmp eax, [dmg_y1]
     jge .dw_content
-    mov edx, 0x00111827
+    mov edx, 0x00141C30
     cmp byte [edi + W_ACTIVE], 0
     je .dw_tb
     mov edx, 0x001E293B
 .dw_tb:
     fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_ox], [dw_oy], [edi+W_W], TITLE_H, edx
+    ; subtle highlight line along the top edge
+    mov edx, 0x00263854
+    cmp byte [edi + W_ACTIVE], 0
+    je .dw_tbhi
+    mov edx, 0x00384E72
+.dw_tbhi:
+    mov [dw_tmp], edx
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_ox], [dw_oy], [edi+W_W], 1, [dw_tmp]
     ; active window: accent underline at the bottom of the title bar
     cmp byte [edi + W_ACTIVE], 0
     je .dw_noacc
@@ -1034,15 +1368,33 @@ draw_windows_rc:
     mov [dw_ay], eax
     fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_ox], [dw_ay], [edi+W_W], 2, 0x0038BDF8
 .dw_noacc:
-    ; title text
+    ; app icon (32px) + title text
+    movzx eax, byte [edi + W_APP]
+    call app_icon_id
+    imul eax, eax, 32*32*4
+    add eax, icons32
+    mov [dw_tmp], eax
     mov eax, [dw_ox]
-    add eax, 14
+    add eax, 7
     mov [dw_tx], eax
     mov eax, [dw_oy]
-    add eax, 9
+    add eax, 3
     mov [dw_ty], eax
+    sprite_blit_call [dw_tmp], [rc_ptr], [rc_w], [rc_h], [dw_tx], [dw_ty], 32, 32
+    mov eax, [dw_ox]
+    add eax, 46
+    mov [dw_tx], eax
+    mov eax, [dw_oy]
+    add eax, 6
+    mov [dw_ty], eax
+    mov eax, 0x00F1F5F9
+    cmp byte [edi + W_ACTIVE], 0
+    jne .dw_txc
+    mov eax, 0x00A9B8CC
+.dw_txc:
+    mov [dw_tmp], eax
     push dword [edi + W_TITLE]
-    push dword 0x00E5E7EB
+    push dword [dw_tmp]
     push dword [dw_ty]
     push dword [dw_tx]
     push dword [rc_h]
@@ -1059,7 +1411,7 @@ draw_windows_rc:
     mov eax, [dw_oy]
     add eax, 4
     mov [dw_cby], eax
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_cbx], [dw_cby], 32, 32, 0x007F1D1D
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_cbx], [dw_cby], 32, 32, 0x004C1F28
     ; X glyph: two diagonals
     mov eax, [dw_cbx]
     add eax, 9
@@ -1092,7 +1444,7 @@ draw_windows_rc:
     add eax, [edi + W_W]
     sub eax, 74
     mov [dw_cbx], eax
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_cbx], [dw_cby], 32, 32, 0x00334155
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [dw_cbx], [dw_cby], 32, 32, 0x002B3B56
     mov eax, [dw_cbx]
     add eax, 8
     mov [dw_l0], eax
@@ -1211,9 +1563,10 @@ dw_w  dd 0
 dw_h  dd 0
 dw_src dd 0
 dw_dst dd 0
+dw_tmp dd 0
 
 ; ---------------------------------------------------------------------
-;  draw_start_menu_rc: start menu into the clipped render rect
+;  draw_start_menu_rc:
 ; ---------------------------------------------------------------------
 draw_start_menu_rc:
     mov eax, SM_X
@@ -1222,8 +1575,29 @@ draw_start_menu_rc:
     mov eax, SM_Y
     sub eax, [rc_y]
     mov [sm_dy], eax
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], SM_W, SM_H, 0x001E293B
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], SM_W, 3, 0x0038BDF8
+    ; body + header band
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], SM_W, SM_H, 0x00131C33
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], SM_W, SM_HDR, 0x001C2A4C
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], SM_W, 2, 0x0038BDF8
+    mov eax, [sm_dy]
+    add eax, SM_HDR - 2
+    mov [sm_br], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_br], SM_W, 2, 0x0038BDF8
+    ; header: "DemoOS" + subtitle
+    mov eax, [sm_dx]
+    add eax, 16
+    mov [sm_tx], eax
+    mov eax, [sm_dy]
+    add eax, 9
+    mov [sm_ty], eax
+    draw_text_call font_bold, [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ty], 0x00F8FAFC, s_sm_title
+    mov eax, [sm_dx]
+    add eax, 110
+    mov [sm_tx], eax
+    mov eax, [sm_dy]
+    add eax, 11
+    mov [sm_ty], eax
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ty], 0x007DD3FC, s_sm_sub
     ; 1 px outline (left / right / bottom)
     mov eax, [sm_dx]
     add eax, SM_W - 1
@@ -1231,50 +1605,85 @@ draw_start_menu_rc:
     mov eax, [sm_dy]
     add eax, SM_H - 1
     mov [sm_bb], eax
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], 1, SM_H, 0x00334155
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_br], [sm_dy], 1, SM_H, 0x00334155
-    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_bb], SM_W, 1, 0x00334155
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_dy], 1, SM_H, 0x002E3D5A
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_br], [sm_dy], 1, SM_H, 0x002E3D5A
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_dx], [sm_bb], SM_W, 1, 0x002E3D5A
     xor ebx, ebx
 .sm:
     cmp ebx, SM_ITEMS
     jae .sm_done
+    ; item y: SM_Y + SM_HDR + i*SM_ITEM_H (+ SM_SEP after the 8 apps)
+    mov eax, ebx
+    imul eax, eax, SM_ITEM_H
+    add eax, SM_HDR
+    cmp ebx, 8
+    jl .sm_nosep
+    add eax, SM_SEP
+.sm_nosep:
+    add eax, SM_Y
+    mov [sm_iy], eax
+    ; separator line before the action items (i == 8)
+    cmp ebx, 8
+    jne .sm_noline
+    mov eax, [sm_iy]
+    sub eax, 4
+    sub eax, [rc_y]
+    mov [sm_ly], eax
+    mov eax, [sm_dx]
+    add eax, 14
+    mov [sm_tx], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ly], SM_W - 28, 1, 0x002E3D5A
+.sm_noline:
+    ; hover highlight
+    cmp ebx, [sm_hover]
+    jne .sm_nohover
+    mov eax, [sm_dx]
+    add eax, 6
+    mov [sm_tx], eax
+    mov eax, [sm_iy]
+    sub eax, [rc_y]
+    mov [sm_ly], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ly], SM_W - 12, SM_ITEM_H - 2, 0x00223558
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ly], 3, SM_ITEM_H - 2, 0x0038BDF8
+.sm_nohover:
     ; icon (32px)
     movzx eax, byte [sm_icon_ids + ebx]
     imul eax, eax, 32*32*4
     add eax, icons32
-    mov ecx, ebx
-    imul ecx, ecx, SM_ITEM_H
-    add ecx, SM_Y + 12
+    mov [sm_lbl], eax
+    mov ecx, [sm_iy]
+    add ecx, 5
     sub ecx, [rc_y]
-    mov edx, SM_X + 12
+    mov edx, SM_X + 16
     sub edx, [rc_x]
-    sprite_blit_call eax, [rc_ptr], [rc_w], [rc_h], edx, ecx, 32, 32
+    sprite_blit_call [sm_lbl], [rc_ptr], [rc_w], [rc_h], edx, ecx, 32, 32
     ; label
     mov eax, ebx
     shl eax, 2
     add eax, sm_labels
     mov eax, [eax]
     mov [sm_lbl], eax
-    mov ecx, ebx
-    imul ecx, ecx, SM_ITEM_H
-    add ecx, SM_Y + 18
+    mov ecx, [sm_iy]
+    add ecx, 8
     sub ecx, [rc_y]
     mov [sm_ly], ecx
-    mov eax, SM_X + 56
+    mov eax, SM_X + 60
     sub eax, [rc_x]
-    mov [sm_lx], eax
-    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [sm_lx], [sm_ly], 0x00E5E7EB, [sm_lbl]
+    mov [sm_tx], eax
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [sm_tx], [sm_ly], 0x00E8EDF5, [sm_lbl]
     inc ebx
     jmp .sm
 .sm_done:
     ret
 sm_lbl dd 0
 sm_ly  dd 0
-sm_lx  dd 0
 sm_dx  dd 0
 sm_dy  dd 0
 sm_br  dd 0
 sm_bb  dd 0
+sm_tx  dd 0
+sm_ty  dd 0
+sm_iy  dd 0
 
 ; ---------------------------------------------------------------------
 ;  handle_keys: drain the IRQ1 keyboard queue and route each key to the
@@ -1310,6 +1719,10 @@ handle_keys:
     je .hk_term
     cmp eax, APP_SETTINGS
     je .hk_settings
+    cmp eax, APP_CALC
+    je .hk_calc
+    cmp eax, APP_CAL
+    je .hk_cal
     jmp .hk_loop
 .hk_term:
     mov eax, ebx
@@ -1342,6 +1755,34 @@ handle_keys:
     mov eax, [edi + W_BUF]
     push eax
     call app_settings
+    add esp, 12
+    call blit_win_content
+    jmp .hk_loop
+.hk_calc:
+    mov eax, ebx
+    call app_calc_key
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_calc
+    add esp, 12
+    call blit_win_content
+    jmp .hk_loop
+.hk_cal:
+    mov eax, ebx
+    call app_cal_key
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_cal
     add esp, 12
     call blit_win_content
     jmp .hk_loop
@@ -1419,15 +1860,26 @@ handle_input:
     mov eax, [mouse_x]
     cmp eax, 8
     jb .hi_notstart
-    cmp eax, 52
+    cmp eax, 56
     jae .hi_notstart
     mov eax, [mouse_y]
     cmp eax, PANEL_Y+2
     jb .hi_notstart
     xor byte [start_menu_open], 1
+    mov dword [sm_hover], -1
     call damage_menu
+    call damage_taskbar
     jmp .hi_done
 .hi_notstart:
+    ; --- taskbar app buttons ---
+    mov eax, [mouse_y]
+    cmp eax, PANEL_Y+2
+    jb .hi_notbar
+    call tb_hit
+    test eax, eax
+    jz .hi_done
+    jmp .hi_done
+.hi_notbar:
     ; --- windows, front (high slot) to back ---
     mov ebx, MAX_WIN
 .hi_w:
@@ -1455,8 +1907,11 @@ handle_input:
     mov edx, [edi + W_H]
     cmp eax, edx
     jge .hi_w                   ; below window
-    ; inside: focus it
+    ; inside: focus + raise it, update EBX to its (possibly new) slot
     call focus_window
+    mov ebx, edi
+    sub ebx, win_table
+    shr ebx, W_SIZE_SHIFT
     ; close button?
     mov eax, [mouse_x]
     mov ecx, [edi + W_X]
@@ -1494,6 +1949,9 @@ handle_input:
     jge .hi_w_nomin
     call damage_win
     mov byte [edi + W_MIN], 1
+    mov byte [edi + W_ACTIVE], 0
+    call activate_top
+    call damage_taskbar
     jmp .hi_done
 .hi_w_nomin:
     ; title bar? -> start drag
@@ -1528,6 +1986,10 @@ handle_input:
     je .hc_music
     cmp eax, APP_SETTINGS
     je .hc_settings
+    cmp eax, APP_CALC
+    je .hc_calc
+    cmp eax, APP_CAL
+    je .hc_cal
     jmp .hi_done
 .hc_settings:
     call app_settings_click
@@ -1542,11 +2004,49 @@ handle_input:
     add esp, 12
     call blit_win_content
     jmp .hi_done
+.hc_calc:
+    call app_calc_click
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_calc
+    add esp, 12
+    call blit_win_content
+    jmp .hi_done
+.hc_cal:
+    call app_cal_click
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_cal
+    add esp, 12
+    call blit_win_content
+    jmp .hi_done
 .hc_paint:
     call app_paint_click
     jmp .hi_done
 .hc_demos:
     call app_demos_click
+    ; redraw immediately (scene + selector bar) so feedback is instant even
+    ; when animations are disabled
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_demos_anim
+    add esp, 12
+    call blit_win_content
     jmp .hi_done
 .hc_music:
     call app_music_click
@@ -1609,18 +2109,30 @@ sm_hit:
     jb .sm_close
     cmp eax, SM_Y + SM_H
     jae .sm_close
-    ; item index
-    mov eax, [mouse_y]
+    ; header click -> keep menu open
     sub eax, SM_Y
-    sub eax, 6
+    cmp eax, SM_HDR
+    jl .sm_keep
+    sub eax, SM_HDR
+    mov ecx, 8 * SM_ITEM_H
+    cmp eax, ecx
+    jl .sm_main
+    sub eax, ecx
+    cmp eax, SM_SEP
+    jl .sm_keep
+    sub eax, SM_SEP
+    add eax, ecx
+.sm_main:
     xor edx, edx
     mov ecx, SM_ITEM_H
     div ecx
     cmp eax, SM_ITEMS
-    jae .sm_close
+    jae .sm_keep
     movzx ebx, byte [sm_app_ids + eax]
     mov byte [start_menu_open], 0
+    mov dword [sm_hover], -1
     call damage_menu
+    call damage_taskbar
     cmp ebx, 200
     je .sm_restart
     cmp ebx, 201
@@ -1632,12 +2144,14 @@ sm_hit:
 .sm_restart:
     jmp soft_restart
 .sm_shutdown:
-    call shutdown_screen
-    cli
-    jmp $
+    jmp shutdown_screen
 .sm_close:
     mov byte [start_menu_open], 0
+    mov dword [sm_hover], -1
     call damage_menu
+    call damage_taskbar
+    ret
+.sm_keep:
     ret
 
 ; ---------------------------------------------------------------------
@@ -1676,6 +2190,12 @@ soft_restart:
     mov byte [start_menu_open], 0
     mov dword [drag_win], -1
     mov dword [cascade_n], 0
+    mov dword [next_win_id], 0
+    mov dword [hover_icon], -1
+    mov dword [sm_hover], -1
+    mov byte [start_hover], 0
+    mov byte [cal_inited], 0
+    mov byte [calc_inited], 0
     mov byte [scene_dirty], 1
     pop edi
     pop ecx
@@ -1683,11 +2203,143 @@ soft_restart:
     ret
 
 ; ---------------------------------------------------------------------
+; shutdown_screen: graceful power-off splash (~2 s) then ACPI S5, which
+; makes QEMU exit (closing the app window).  Never returns.
+; ---------------------------------------------------------------------
 shutdown_screen:
-    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H, 0x00000000
-    draw_text_call font_big, [lfb_base], SCREEN_W, SCREEN_H, 420, 340, 0x0038BDF8, s_ttl_shutdown
-    ret
+    mov byte [mus_on], 0
+    call stop_speaker
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H, 0x000A0F1E
+    ; ---- logo row: 48px icon + "DemoOS" wordmark, centred ----
+    push dword s_sd_logo
+    push dword font_big
+    call text_width
+    add esp, 8
+    mov [sd_tw], eax
+    add eax, 60                 ; icon 48 + gap 12 + text
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sd_lx], ecx            ; icon x
+    sprite_blit_call icons48, [lfb_base], SCREEN_W, SCREEN_H, [sd_lx], 300, 48, 48
+    mov eax, [sd_lx]
+    add eax, 60
+    mov [sd_tx], eax
+    draw_text_call font_big, [lfb_base], SCREEN_W, SCREEN_H, [sd_tx], 302, 0x007DD3FC, s_sd_logo
+    ; ---- "Shutting down" + animated dots, centred ----
+    push dword s_sd_text
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov [sd_sw], eax
+    ; reserve 40px for dots on the right: total = sw + 40
+    lea ecx, [eax + 40]
+    mov edx, SCREEN_W
+    sub edx, ecx
+    shr edx, 1
+    mov [sd_tx], edx
+    mov eax, edx
+    add eax, [sd_sw]
+    add eax, 2
+    mov [sd_dx], eax
+    draw_text_call font_bold, [lfb_base], SCREEN_W, SCREEN_H, [sd_tx], 372, 0x00E8EDF5, s_sd_text
+    ; ---- progress track + small caption ----
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 380, 430, 520, 8, 0x001C2742
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 380, 430, 520, 2, 0x0028385A
+    ; centre "Please wait..." under the bar
+    push dword s_sd_wait
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sd_tx], ecx
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sd_tx], 456, 0x006B7C99, s_sd_wait
+    ; ---- animate for 120 ticks (2.0 s at 60 Hz) ----
+    mov dword [sd_dots], 255
+    mov dword [sd_pct], 0
+    mov eax, [ticks]
+    mov [sd_last], eax
+.sd_loop:
+    hlt
+    mov eax, [ticks]
+    cmp eax, [sd_last]
+    je .sd_loop
+    mov [sd_last], eax
+    inc dword [sd_pct]
+    ; progress bar fill: pct * 520 / 120
+    mov eax, [sd_pct]
+    imul eax, eax, 520
+    xor edx, edx
+    mov ecx, 120
+    div ecx
+    mov [sd_pw], eax
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 380, 432, [sd_pw], 6, 0x0038BDF8
+    ; dots: change every 12 ticks (0..3)
+    mov eax, [sd_pct]
+    xor edx, edx
+    mov ecx, 12
+    div ecx
+    and eax, 3
+    cmp eax, [sd_dots]
+    je .sd_nodots
+    mov [sd_dots], eax
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, [sd_dx], 370, 38, 28, 0x000A0F1E
+    mov eax, [sd_dots]
+    shl eax, 2
+    add eax, sd_dot_strs
+    mov eax, [eax]
+    mov [sd_dstr], eax
+    draw_text_call font_bold, [lfb_base], SCREEN_W, SCREEN_H, [sd_dx], 372, 0x007DD3FC, [sd_dstr]
+.sd_nodots:
+    cmp dword [sd_pct], 120
+    jb .sd_loop
+    ; ---- power off: ACPI S5 (QEMU PIIX4: PM1a_CNT at 0x604, SLP_TYP=0) ----
+    cli
+    mov dx, 0x604
+    mov ax, 0x2000
+    out dx, ax
+    ; fallback: Bochs/QEMU shutdown port 0x8900 ("Shutdown")
+    mov dx, 0x8900
+    mov al, 'S'
+    out dx, al
+    mov al, 'h'
+    out dx, al
+    mov al, 'u'
+    out dx, al
+    mov al, 't'
+    out dx, al
+    mov al, 'd'
+    out dx, al
+    mov al, 'o'
+    out dx, al
+    mov al, 'w'
+    out dx, al
+    mov al, 'n'
+    out dx, al
+.sd_halt:
+    hlt
+    jmp .sd_halt
 s_ttl_shutdown db "Shutting down...", 0
+s_sd_logo   db "DemoOS", 0
+s_sd_text   db "Shutting down", 0
+s_sd_wait   db "Please wait - your apps are closing safely", 0
+s_sd_blank  db 0
+s_sd_d1     db ".", 0
+s_sd_d2     db "..", 0
+s_sd_d3     db "...", 0
+sd_dot_strs dd s_sd_d1, s_sd_d2, s_sd_d3
+sd_tw   dd 0
+sd_sw   dd 0
+sd_lx   dd 0
+sd_tx   dd 0
+sd_dx   dd 0
+sd_pw   dd 0
+sd_pct  dd 0
+sd_last dd 0
+sd_dots dd 0
+sd_dstr dd 0
 
 ; ---------------------------------------------------------------------
 ;  Cursor handling: save-under buffer (cursor_bg) instead of a second
@@ -1744,6 +2396,409 @@ cursor_show:
     ret
 
 ; ---------------------------------------------------------------------
+;  Taskbar (panel) — dynamic layer: start button highlight, one icon
+;  button per open window (active = accent bar, minimised = dim).
+; ---------------------------------------------------------------------
+damage_taskbar:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    push dword SCREEN_H
+    push dword 372
+    push dword PANEL_Y
+    push dword 0
+    call damage_add
+    add esp, 16
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; tb_nth: EAX = k -> EAX = slot index of the k-th open window ordered by
+; creation id (W_ID), or -1.  Preserves all other registers.
+tb_nth:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov edi, eax
+    xor esi, esi
+.tbn_outer:
+    mov ebx, -1
+    mov ecx, 0x7FFFFFFF
+    xor edx, edx
+.tbn_scan:
+    cmp edx, MAX_WIN
+    jae .tbn_pick
+    mov eax, edx
+    imul eax, eax, W_SIZE
+    add eax, win_table
+    cmp byte [eax + W_OPEN], 0
+    je .tbn_next
+    mov eax, [eax + W_ID]
+    cmp eax, esi
+    jbe .tbn_next
+    cmp eax, ecx
+    jae .tbn_next
+    mov ecx, eax
+    mov ebx, edx
+.tbn_next:
+    inc edx
+    jmp .tbn_scan
+.tbn_pick:
+    cmp ebx, -1
+    je .tbn_none
+    test edi, edi
+    jz .tbn_found
+    dec edi
+    mov esi, ecx
+    jmp .tbn_outer
+.tbn_found:
+    mov eax, ebx
+    jmp .tbn_ret
+.tbn_none:
+    mov eax, -1
+.tbn_ret:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+draw_taskbar_rc:
+    push ebx
+    push esi
+    push edx
+    ; ---- start button ----
+    mov dword [tb_bg], 0
+    cmp byte [start_menu_open], 0
+    jne .tb_start_on
+    cmp byte [start_hover], 0
+    je .tb_start_chk
+.tb_start_on:
+    mov dword [tb_bg], 0x0024375C
+.tb_start_chk:
+    cmp dword [tb_bg], 0
+    je .tb_start_icon
+    mov eax, 8
+    sub eax, [rc_x]
+    mov [tb_rx], eax
+    mov eax, PANEL_Y+5
+    sub eax, [rc_y]
+    mov [tb_ry], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [tb_rx], [tb_ry], 44, 40, [tb_bg]
+    cmp byte [start_menu_open], 0
+    je .tb_start_icon
+    mov eax, 12
+    sub eax, [rc_x]
+    mov [tb_rx], eax
+    mov eax, PANEL_Y+42
+    sub eax, [rc_y]
+    mov [tb_ry], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [tb_rx], [tb_ry], 36, 3, 0x0038BDF8
+.tb_start_icon:
+    mov eax, 12
+    sub eax, [rc_x]
+    mov [tb_rx], eax
+    mov eax, PANEL_Y+9
+    sub eax, [rc_y]
+    mov [tb_ry], eax
+    sprite_blit_call icons32, [rc_ptr], [rc_w], [rc_h], [tb_rx], [tb_ry], 32, 32
+    ; ---- open-window buttons (stable creation order) ----
+    xor esi, esi               ; button counter
+.tb_lp:
+    mov eax, esi
+    call tb_nth
+    cmp eax, -1
+    je .tb_done
+    mov ebx, eax               ; slot index
+    mov edx, ebx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    ; snapshot flags before any drawing call clobbers edx
+    movzx eax, byte [edx + W_ACTIVE]
+    mov [tb_act], eax
+    movzx eax, byte [edx + W_MIN]
+    mov [tb_min], eax
+    movzx eax, byte [edx + W_APP]
+    mov [tb_app], eax
+    ; x = taskbar_x0 + esi*taskbar_step
+    mov eax, esi
+    imul eax, eax, taskbar_step
+    add eax, taskbar_x0
+    mov [tb_x], eax
+    ; background colour
+    mov dword [tb_bg], 0x001A2542
+    cmp dword [tb_min], 0
+    je .tb_chkact
+    mov dword [tb_bg], 0x0010192E
+.tb_chkact:
+    cmp dword [tb_act], 0
+    je .tb_fill
+    mov dword [tb_bg], 0x00253C63
+.tb_fill:
+    mov eax, [tb_x]
+    sub eax, [rc_x]
+    mov [tb_rx], eax
+    mov eax, taskbar_y
+    sub eax, [rc_y]
+    mov [tb_ry], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [tb_rx], [tb_ry], taskbar_w, taskbar_h, [tb_bg]
+    ; active accent bar at the bottom
+    cmp dword [tb_act], 0
+    je .tb_icon
+    mov eax, [tb_rx]
+    add eax, 4
+    mov ecx, [tb_ry]
+    add ecx, taskbar_h - 3
+    mov [tb_rx2], eax
+    mov [tb_ry2], ecx
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [tb_rx2], [tb_ry2], taskbar_w - 8, 3, 0x0038BDF8
+.tb_icon:
+    mov eax, [tb_app]
+    call app_icon_id
+    imul eax, eax, 32*32*4
+    add eax, icons32
+    mov [tb_ic], eax
+    mov eax, [tb_x]
+    add eax, 4
+    sub eax, [rc_x]
+    mov [tb_rx], eax
+    mov eax, taskbar_y
+    add eax, 3
+    sub eax, [rc_y]
+    mov [tb_ry], eax
+    sprite_blit_call [tb_ic], [rc_ptr], [rc_w], [rc_h], [tb_rx], [tb_ry], 32, 32
+    inc esi
+    jmp .tb_lp
+.tb_done:
+    pop edx
+    pop esi
+    pop ebx
+    ret
+tb_bg  dd 0
+tb_x   dd 0
+tb_rx  dd 0
+tb_ry  dd 0
+tb_rx2 dd 0
+tb_ry2 dd 0
+tb_ic  dd 0
+tb_act dd 0
+tb_min dd 0
+tb_app dd 0
+
+; tb_hit: click on a taskbar app button.  EAX=1 when handled.
+tb_hit:
+    push ebx
+    push edx
+    push esi
+    mov esi, 0                 ; button counter
+.tbh_lp:
+    mov eax, esi
+    call tb_nth
+    cmp eax, -1
+    je .tbh_none
+    mov ebx, eax               ; slot index
+    mov edx, ebx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    ; button x range
+    mov eax, esi
+    imul eax, eax, taskbar_step
+    add eax, taskbar_x0
+    mov ecx, [mouse_x]
+    sub ecx, eax
+    jl .tbh_adv
+    cmp ecx, taskbar_w
+    jge .tbh_adv
+    mov eax, [mouse_y]
+    sub eax, taskbar_y
+    jl .tbh_adv
+    cmp eax, taskbar_h
+    jge .tbh_adv
+    ; hit: EDI = window struct (for focus_window/damage_win)
+    mov edi, edx
+    cmp byte [edi + W_MIN], 0
+    jne .tbh_restore
+    cmp byte [edi + W_ACTIVE], 0
+    jne .tbh_min
+    call focus_window
+    jmp .tbh_done
+.tbh_restore:
+    call damage_win
+    mov byte [edi + W_MIN], 0
+    call focus_window
+    mov byte [edi + W_ACTIVE], 1
+    call damage_win
+    jmp .tbh_done
+.tbh_min:
+    call damage_win
+    mov byte [edi + W_MIN], 1
+    mov byte [edi + W_ACTIVE], 0
+    call activate_top
+.tbh_done:
+    call damage_taskbar
+    mov eax, 1
+    pop esi
+    pop edx
+    pop ebx
+    ret
+.tbh_adv:
+    inc esi
+    jmp .tbh_lp
+.tbh_none:
+    xor eax, eax
+    pop esi
+    pop edx
+    pop ebx
+    ret
+
+; ---------------------------------------------------------------------
+;  update_hover: recompute hover state for start button, start-menu row
+;  and desktop icons; damage the regions that changed.  Call once/frame.
+; ---------------------------------------------------------------------
+update_hover:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    ; ---- start button hover ----
+    xor ebx, ebx
+    cmp byte [start_menu_open], 0
+    jne .uh_start_on
+    cmp dword [mouse_y], PANEL_Y+4
+    jl .uh_start_cmp
+    cmp dword [mouse_x], 6
+    jl .uh_start_cmp
+    cmp dword [mouse_x], 56
+    jge .uh_start_cmp
+.uh_start_on:
+    mov ebx, 1
+.uh_start_cmp:
+    cmp bl, [start_hover]
+    je .uh_menu
+    mov [start_hover], bl
+    call damage_taskbar
+.uh_menu:
+    ; ---- start menu hover row ----
+    mov esi, -1
+    cmp byte [start_menu_open], 0
+    je .uh_sm_apply
+    mov eax, [mouse_x]
+    cmp eax, SM_X
+    jb .uh_sm_apply
+    cmp eax, SM_X + SM_W
+    jae .uh_sm_apply
+    mov eax, [mouse_y]
+    sub eax, SM_Y + SM_HDR
+    jl .uh_sm_apply
+    mov ecx, 8 * SM_ITEM_H
+    cmp eax, ecx
+    jl .uh_sm_main
+    sub eax, ecx
+    cmp eax, SM_SEP
+    jl .uh_sm_apply
+    sub eax, SM_SEP
+    add eax, ecx
+.uh_sm_main:
+    xor edx, edx
+    mov ecx, SM_ITEM_H
+    div ecx
+    cmp eax, SM_ITEMS
+    jae .uh_sm_apply
+    mov esi, eax
+.uh_sm_apply:
+    cmp esi, [sm_hover]
+    je .uh_icons
+    mov [sm_hover], esi
+    call damage_menu
+.uh_icons:
+    ; ---- desktop icon hover (only where the desktop is exposed) ----
+    mov esi, -1
+    cmp byte [start_menu_open], 0
+    jne .uh_ic_apply
+    cmp dword [mouse_y], PANEL_Y
+    jge .uh_ic_apply
+    xor ebx, ebx
+.uh_winlp:
+    cmp ebx, MAX_WIN
+    jae .uh_ic_scan
+    mov edi, ebx
+    imul edi, edi, W_SIZE
+    add edi, win_table
+    cmp byte [edi + W_OPEN], 0
+    je .uh_winnext
+    cmp byte [edi + W_MIN], 0
+    jne .uh_winnext
+    mov eax, [mouse_x]
+    sub eax, [edi + W_X]
+    jl .uh_winnext
+    cmp eax, [edi + W_W]
+    jge .uh_winnext
+    mov eax, [mouse_y]
+    sub eax, [edi + W_Y]
+    jl .uh_winnext
+    cmp eax, [edi + W_H]
+    jl .uh_ic_apply
+.uh_winnext:
+    inc ebx
+    jmp .uh_winlp
+.uh_ic_scan:
+    xor ebx, ebx
+.uh_ic_lp:
+    cmp ebx, desk_n
+    jae .uh_ic_apply
+    mov eax, ebx
+    imul eax, eax, DI_STEP
+    add eax, DI_Y0 - 5
+    mov ecx, [mouse_y]
+    sub ecx, eax
+    jl .uh_ic_next
+    cmp ecx, 84
+    jge .uh_ic_next
+    mov eax, [mouse_x]
+    sub eax, 22
+    jl .uh_ic_next
+    cmp eax, 84
+    jge .uh_ic_next
+    mov esi, ebx
+    jmp .uh_ic_apply
+.uh_ic_next:
+    inc ebx
+    jmp .uh_ic_lp
+.uh_ic_apply:
+    cmp esi, [hover_icon]
+    je .uh_done
+    mov ebx, [hover_icon]
+    cmp ebx, 0
+    jl .uh_newbox
+    call hover_damage_box
+.uh_newbox:
+    mov [hover_icon], esi
+    mov ebx, esi
+    cmp ebx, 0
+    jl .uh_done
+    call hover_damage_box
+.uh_done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; ---------------------------------------------------------------------
 ;  compose_damage: re-composite ONLY the damaged box (dmg_*):
 ;    1) BG rect  -> packed rect buffer (RECT_BASE), stride rc_w
 ;    2) clipped windows, start menu, clock text drawn into that buffer
@@ -1782,6 +2837,8 @@ compose_damage:
     add esp, 24
     ; 1b) desktop centre clock (under windows, clipped, from cache)
     call draw_dclk_cached
+    ; 1c) desktop icon hover card (under windows)
+    call draw_icon_hover_rc
     ; 2) windows (clipped)
     call draw_windows_rc
     ; 3) start menu (clipped)
@@ -1789,6 +2846,8 @@ compose_damage:
     je .cd_nomenu
     call draw_start_menu_rc
 .cd_nomenu:
+    ; 3b) taskbar (start button + open-app buttons)
+    call draw_taskbar_rc
     ; 4) clock text, only if the rect intersects the clock area
     mov eax, [rc_x]
     cmp eax, CLK_X0 + CLK_W
@@ -1879,9 +2938,143 @@ blit_win_content:
     ret
 
 ; ---------------------------------------------------------------------
+;  Animation helpers (60 Hz tick)
+;   anim_top_ok:  EDI = window, EBX = slot index -> EAX = 1 if nothing
+;                 (higher window or the start menu) overlaps it on screen.
+;   blit_win_part(EDI, rx, ry, rw, rh): copy a content-local rect from
+;                 W_BUF straight to the LFB (fast path when topmost).
+;   damage_win_part(EDI, rx, ry, rw, rh): mark that rect damaged so the
+;                 compositor layers it properly (covered / partial windows).
+; ---------------------------------------------------------------------
+anim_top_ok:
+    cmp byte [start_menu_open], 0
+    je .ato_wins
+    mov eax, [edi + W_X]
+    add eax, [edi + W_W]
+    cmp eax, SM_X
+    jle .ato_wins
+    mov eax, [edi + W_Y]
+    add eax, [edi + W_H]
+    cmp eax, SM_Y
+    jle .ato_wins
+    cmp dword [edi + W_X], SM_X + SM_W
+    jge .ato_wins
+    cmp dword [edi + W_Y], SM_Y + SM_H
+    jl .ato_no
+.ato_wins:
+    push ecx
+    push edx
+    mov ecx, ebx
+    inc ecx
+.ato_lp:
+    cmp ecx, MAX_WIN
+    jae .ato_yes
+    mov edx, ecx
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp byte [edx + W_OPEN], 0
+    je .ato_next
+    cmp byte [edx + W_MIN], 0
+    jne .ato_next
+    mov eax, [edx + W_X]
+    add eax, [edx + W_W]
+    cmp eax, [edi + W_X]
+    jle .ato_next
+    mov eax, [edi + W_X]
+    add eax, [edi + W_W]
+    cmp eax, [edx + W_X]
+    jle .ato_next
+    mov eax, [edx + W_Y]
+    add eax, [edx + W_H]
+    cmp eax, [edi + W_Y]
+    jle .ato_next
+    mov eax, [edi + W_Y]
+    add eax, [edi + W_H]
+    cmp eax, [edx + W_Y]
+    jle .ato_next
+    pop edx
+    pop ecx
+.ato_no:
+    xor eax, eax
+    ret
+.ato_next:
+    inc ecx
+    jmp .ato_lp
+.ato_yes:
+    pop edx
+    pop ecx
+    mov eax, 1
+    ret
+
+blit_win_part:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    ; src = W_BUF + (ry*W_W + rx)*4
+    mov eax, [ebp+12]        ; ry
+    imul eax, [edi + W_W]
+    add eax, [ebp+8]         ; + rx
+    shl eax, 2
+    add eax, [edi + W_BUF]
+    mov esi, eax
+    ; dst = lfb + ((W_Y + TITLE_H + ry)*SCREEN_W + W_X + rx)*4
+    mov eax, [edi + W_Y]
+    add eax, TITLE_H
+    add eax, [ebp+12]
+    imul eax, SCREEN_W
+    add eax, [edi + W_X]
+    add eax, [ebp+8]
+    shl eax, 2
+    add eax, [lfb_base]
+    push dword [ebp+20]      ; h
+    push dword [ebp+16]      ; w
+    push dword SCREEN_W      ; dst_stride
+    push dword [edi + W_W]   ; src_stride
+    push eax                 ; dst
+    push esi                 ; src
+    call blit_rect
+    add esp, 24
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+damage_win_part:
+    push ebp
+    mov ebp, esp
+    push eax
+    push ebx
+    push ecx
+    mov ebx, [edi + W_Y]
+    add ebx, TITLE_H
+    add ebx, [ebp+12]        ; y0
+    mov eax, [ebp+20]        ; rh
+    add eax, ebx             ; y1
+    push eax
+    mov ecx, [edi + W_X]
+    add ecx, [ebp+8]         ; x0
+    mov eax, [ebp+16]        ; rw
+    add eax, ecx             ; x1
+    push eax
+    push ebx                 ; y0
+    push ecx                 ; x0
+    call damage_add
+    add esp, 16
+    pop ecx
+    pop ebx
+    pop eax
+    pop ebp
+    ret
+
+; ---------------------------------------------------------------------
 ;  update_anim_windows: called once per 60 Hz tick. For each open,
-;  non-minimised animated window (DEMOS / MUSIC): re-render its W_BUF
-;  and blit the content region to LFB + SCENE.
+;  non-minimised animated window (DEMOS / MUSIC): render the changing
+;  part into W_BUF, then either blit just that rect straight to the LFB
+;  (topmost window = fast path) or mark it damaged so the compositor
+;  layers it correctly under other windows / the start menu.
 ; ---------------------------------------------------------------------
 update_anim_windows:
     cmp byte [g_anim], 0
@@ -1913,9 +3106,29 @@ update_anim_windows:
     push eax
     call app_demos_anim
     add esp, 12
-    call blit_win_content
+    test eax, eax
+    jz .uaw_next
+    call anim_top_ok
+    test eax, eax
+    jz .uaw_demos_dmg
+    push dword DS_H
+    push dword [edi + W_W]
+    push dword 0
+    push dword 0
+    call blit_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_demos_dmg:
+    push dword DS_H
+    push dword [edi + W_W]
+    push dword 0
+    push dword 0
+    call damage_win_part
+    add esp, 16
     jmp .uaw_next
 .uaw_music:
+    cmp byte [mus_on], 0
+    je .uaw_next
     mov eax, [edi + W_H]
     sub eax, TITLE_H
     push eax
@@ -1923,9 +3136,25 @@ update_anim_windows:
     push eax
     mov eax, [edi + W_BUF]
     push eax
-    call app_music_anim
+    call app_music_anim_bars
     add esp, 12
-    call blit_win_content
+    call anim_top_ok
+    test eax, eax
+    jz .uaw_music_dmg
+    push dword MUS_BARS_H
+    push dword MBW
+    push dword MUS_BARS_Y
+    push dword 0
+    call blit_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_music_dmg:
+    push dword MUS_BARS_H
+    push dword MBW
+    push dword MUS_BARS_Y
+    push dword 0
+    call damage_win_part
+    add esp, 16
 .uaw_next:
     inc ebx
     jmp .uaw
@@ -2000,6 +3229,8 @@ init_gui:
     call handle_input
     call handle_keys
     call input_clear_edges
+    ; ---- hover states (start button, menu rows, desktop icons) ----
+    call update_hover
     ; ---- 60 Hz timer tick: animation frame ----
     mov eax, [ticks]
     cmp eax, [last_tick]
@@ -2045,6 +3276,8 @@ s_lbl_term:     db "Terminal", 0
 s_lbl_paint:    db "Paint", 0
 s_lbl_music:    db "Music", 0
 s_lbl_demos:    db "Demos", 0
+s_lbl_calc:     db "Calculator", 0
+s_lbl_cal:      db "Calendar", 0
 s_lbl_settings: db "Settings", 0
 s_lbl_about:    db "About", 0
 s_lbl_restart:  db "Restart", 0
@@ -2053,5 +3286,9 @@ s_ttl_term:     db "Terminal", 0
 s_ttl_paint:    db "Paint", 0
 s_ttl_music:    db "Music Player", 0
 s_ttl_demos:    db "Demo Gallery", 0
+s_ttl_calc:     db "Calculator", 0
+s_ttl_cal:      db "Calendar", 0
 s_ttl_settings: db "Settings", 0
 s_ttl_about:    db "About DemoOS", 0
+s_sm_title:     db "DemoOS", 0
+s_sm_sub:       db "v2.1  Desktop", 0

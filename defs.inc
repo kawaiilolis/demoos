@@ -34,6 +34,12 @@ CLK_Y0        equ PANEL_Y + 6
 CLK_W         equ 125
 CLK_H         equ PANEL_H - 8
 
+; demos / music shared geometry
+DS_W          equ 640
+DS_H          equ 368
+MUS_BARS_Y    equ 276
+MUS_BARS_H    equ 124
+
 ; app ids
 APP_TERM      equ 0
 APP_PAINT     equ 1
@@ -41,6 +47,8 @@ APP_MUSIC     equ 2
 APP_DEMOS     equ 3
 APP_SETTINGS  equ 4
 APP_ABOUT     equ 5
+APP_CALC      equ 6
+APP_CAL        equ 7
 
 ; icon ids
 ICON_START    equ 0
@@ -52,6 +60,15 @@ ICON_SETTINGS equ 5
 ICON_ABOUT    equ 6
 ICON_RESTART  equ 7
 ICON_SHUTDOWN equ 8
+ICON_CALC     equ 9
+ICON_CAL      equ 10
+
+; taskbar (panel) layout
+taskbar_x0    equ 62
+taskbar_step  equ 46
+taskbar_y     equ PANEL_Y + 6
+taskbar_w     equ 40
+taskbar_h     equ 38
 
 ; window struct offsets (size 32)
 W_OPEN        equ 0
@@ -64,7 +81,9 @@ W_W           equ 12
 W_H           equ 16
 W_BUF         equ 20
 W_TITLE       equ 24
+W_ID          equ 28
 W_SIZE        equ 32
+W_SIZE_SHIFT  equ 5
 
 ; Convenience macro for calling fill_rect(ptr,bw,bh,x,y,w,h,color)
 %macro fill_rect_call 8

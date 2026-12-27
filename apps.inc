@@ -23,6 +23,10 @@ render_window:
     je .rw_term
     cmp eax, APP_SETTINGS
     je .rw_settings
+    cmp eax, APP_CALC
+    je .rw_calc
+    cmp eax, APP_CAL
+    je .rw_cal
     jmp .rw_placeholder
 .rw_term:
     push dword [ebp+16]
@@ -64,6 +68,20 @@ render_window:
     push dword [ebp+12]
     push dword [ebp+8]
     call app_music
+    add esp, 12
+    jmp .rw_done
+.rw_calc:
+    push dword [ebp+16]
+    push dword [ebp+12]
+    push dword [ebp+8]
+    call app_calc
+    add esp, 12
+    jmp .rw_done
+.rw_cal:
+    push dword [ebp+16]
+    push dword [ebp+12]
+    push dword [ebp+8]
+    call app_cal
     add esp, 12
     jmp .rw_done
 .rw_placeholder:
@@ -132,7 +150,7 @@ app_about:
     ; body lines
     push dword s_ab_l3
     push dword 0x00CBD5E1
-    push dword 150
+    push dword 140
     push dword 34
     push dword [ebp+16]
     push dword [ebp+12]
@@ -142,7 +160,7 @@ app_about:
     add esp, 32
     push dword s_ab_l4
     push dword 0x00CBD5E1
-    push dword 174
+    push dword 162
     push dword 34
     push dword [ebp+16]
     push dword [ebp+12]
@@ -152,7 +170,7 @@ app_about:
     add esp, 32
     push dword s_ab_l5
     push dword 0x0094A3B8
-    push dword 210
+    push dword 198
     push dword 34
     push dword [ebp+16]
     push dword [ebp+12]
@@ -160,6 +178,13 @@ app_about:
     push dword font_ui
     call draw_text
     add esp, 32
+    ; separator + what's-new block
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 34, 240, 420, 1, 0x001E293B
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], 34, 252, 0x0038BDF8, s_ab_newh
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], 34, 282, 0x00CBD5E1, s_ab_n1
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], 34, 306, 0x00CBD5E1, s_ab_n2
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], 34, 330, 0x00CBD5E1, s_ab_n3
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], 34, 354, 0x00CBD5E1, s_ab_n4
     pop ebp
     ret
 
@@ -205,13 +230,22 @@ app_placeholder:
     pop ebp
     ret
 
+; ---- new-app state flags ----
+calc_inited db 0
+cal_inited  db 0
+
 ; ---- app strings ----
-s_ab_title:  db "DemoOS 2.0", 0
-s_ab_sub:    db "Retro Art & Sound — 32-bit VBE edition", 0
+s_ab_title:  db "DemoOS 2.1", 0
+s_ab_sub:    db "Retro Art & Sound - 32-bit VBE edition", 0
 s_ab_l3:     db "Video : VBE Linear 1280x800x32", 0
-s_ab_l4:     db "Input : PS/2 IRQ1 + IRQ12", 0
+s_ab_l4:     db "Input : PS/2 IRQ1 + IRQ12 + VMMouse", 0
+s_ab_newh:   db "NEW IN 2.1", 0
+s_ab_n1:     db "- Calculator and Calendar apps", 0
+s_ab_n2:     db "- Taskbar buttons for every open window", 0
+s_ab_n3:     db "- Crisp anti-aliased fonts, SSE2 compositor", 0
+s_ab_n4:     db "- Aurora wallpaper, 60 FPS demo gallery", 0
 s_ab_l5:     db "A tiny protected-mode desktop in NASM.", 0
-s_demo_cap:  db "Demo Gallery — stars, plasma, bouncy balls", 0
+s_demo_cap:  db "Demo Gallery - stars, plasma, bouncy balls, tunnel", 0
 s_mu_title:  db "Music Player", 0
 s_mu_sub:    db "Chiptune engine (PIT channel 2)", 0
 s_ph_txt:    db "Coming soon", 0
@@ -485,8 +519,6 @@ s_paint_clr: db "CLR", 0
 ;  Scene area 640x368 (y 0..367); selector bar y 368..400.
 ;  All painters draw into pd_buf (the window's W_BUF, stride 640).
 ; =====================================================================
-DS_W    equ 640
-DS_H    equ 368
 PD_BW   equ 640
 PD_BH   equ 400
 
@@ -498,10 +530,10 @@ stars     times 300*8 db 0         ; per star: angle(dw @0), radius(dw @4)
 balls     times 6*20 db 0          ; x,y,vx,vy,color
 ball_hw   times 15 dd 0            ; circle half-width for dy=0..14 (r=14)
 ball_cols dd 0x00EF4444,0x00F97316,0x00EAB308,0x0022C55E,0x0006B6D4,0x00D946EF
-ball_vxs  dd 5,-6,4,-7,6,-5
-ball_vys  dd 4,5,-6,4,-5,6
+ball_vxs  dd 10,-12,8,-14,12,-10
+ball_vys  dd 8,10,-12,8,-10,12
 
-; plasma scratch
+; demos scratch
 pd_buf  dd 0
 pd_t    dd 0
 pd_qy   dd 0
@@ -511,6 +543,14 @@ pd_s1   dd 0
 pd_s2   dd 0
 pd_s3   dd 0
 pd_qcolors times 160 dd 0
+; plasma fast tables: per-frame sine strips + 768-entry colour LUT
+pl_s1x  times 160 db 0
+pl_s3k  times 256 db 0
+pl_lut  times 768 dd 0
+; tunnel scene: precomputed quarter-res phase per cell (160*92)
+tunnel_base times 160*92 db 0
+demos_tbl_ready db 0
+demos_force db 0
 ; stars/balls/bar scratch
 rs_sx dd 0
 rs_sy dd 0
@@ -527,7 +567,7 @@ drb_bgcol dd 0
 drb_txcol dd 0
 drb_lbl dd 0
 drb_tx dd 0
-demo_btn_lbl dd s_demo_stars, s_demo_plasma, s_demo_balls
+demo_btn_lbl dd s_demo_stars, s_demo_plasma, s_demo_balls, s_demo_tunnel
 
 ; isqrt: EAX=n(>=0) -> EAX=floor(sqrt(n))
 isqrt:
@@ -546,6 +586,76 @@ isqrt:
     pop ebx
     ret
 
+; demos_build_tables: plasma colour LUT + tunnel phase map (once).
+;   Preserves ebx/ecx/edx/esi/edi/ebp.
+demos_build_tables:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    ; plasma LUT: sum 0..765 -> wheel32[((sum*85)>>8) & 255]
+    xor ecx, ecx
+.dbt_lut:
+    mov eax, ecx
+    imul eax, eax, 85
+    shr eax, 8
+    and eax, 255
+    mov eax, [wheel32 + eax*4]
+    mov [pl_lut + ecx*4], eax
+    inc ecx
+    cmp ecx, 768
+    jb .dbt_lut
+    ; tunnel phase map: 160 x 92 quarter-res cells
+    xor ebx, ebx                 ; qy
+.dbt_ty:
+    cmp ebx, 92
+    jae .dbt_done
+    xor ecx, ecx                 ; qx
+.dbt_tx:
+    ; dx = qx*2 - 159 ; dy = qy*2 - 91
+    mov eax, ecx
+    add eax, eax
+    sub eax, 159
+    mov [dbt_dx], eax
+    imul eax, eax                ; dx*dx
+    mov edx, ebx
+    add edx, edx
+    sub edx, 91
+    mov [dbt_dy], edx
+    imul edx, edx                ; dy*dy
+    add eax, edx                 ; r^2
+    call isqrt                   ; eax = r
+    imul eax, eax, 6             ; ring phase 6*r
+    ; spiral angle: atan2(dy, dx) * 256/(2*pi)  (x87, init only)
+    fild dword [dbt_dy]
+    fild dword [dbt_dx]
+    fpatan
+    fmul dword [dbt_k]
+    fistp dword [dbt_ang]
+    add eax, [dbt_ang]
+    and eax, 255
+    mov edi, ebx
+    imul edi, edi, 160
+    add edi, ecx
+    mov [tunnel_base + edi], al
+    inc ecx
+    cmp ecx, 160
+    jb .dbt_tx
+    inc ebx
+    jmp .dbt_ty
+.dbt_done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+dbt_k   dd 40.7436654
+dbt_ang dd 0
+dbt_dx  dd 0
+dbt_dy  dd 0
+
 ; lfsr_next -> EAX pseudorandom
 lfsr_next:
     mov eax, [demos_seed]
@@ -558,6 +668,11 @@ lfsr_next:
 demos_init_state:
     cmp byte [demos_init], 0
     jne .di_done
+    cmp byte [demos_tbl_ready], 0
+    jne .di_tblok
+    call demos_build_tables
+    mov byte [demos_tbl_ready], 1
+.di_tblok:
     push ebx
     push esi
     xor ebx, ebx
@@ -566,6 +681,7 @@ demos_init_state:
     imul eax, eax
     mov edx, 196
     sub edx, eax
+    mov eax, edx
     call isqrt
     mov esi, ebx
     shl esi, 2
@@ -643,8 +759,8 @@ demos_advance:
     add esi, stars
     mov eax, [esi+4]            ; radius
     mov edx, eax
-    shr edx, 4
-    add edx, 1                  ; speed = (radius>>4)+1 (accelerates outward)
+    shr edx, 3
+    add edx, 2                  ; 30 Hz speed = (radius>>3)+2 (accelerates outward)
     add eax, edx
     cmp eax, 375
     jg .as_respawn
@@ -714,28 +830,24 @@ demos_render_scene:
     je .rs0
     cmp byte [demos_scene], 1
     je .rs1
-    jmp .rs2
+    cmp byte [demos_scene], 2
+    je .rs2
+    jmp .rs3
 .rs0: call demos_render_stars
     ret
 .rs1: call demos_render_plasma
     ret
 .rs2: call demos_render_balls
     ret
+.rs3: call demos_render_tunnel
+    ret
 
 ; ---- starfield ----
 demos_render_stars:
     push ebx
     push esi
-    push dword 0x0005060F
-    push dword DS_H
-    push dword DS_W
-    push dword 0
-    push dword 0
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    push edi
+    fill_rect_call [pd_buf], PD_BW, PD_BH, 0, 0, DS_W, DS_H, 0x0005060F
     xor ebx, ebx
 .rs:
     cmp ebx, 300
@@ -779,137 +891,232 @@ demos_render_stars:
     jge .rs_next
     mov [rs_sy], eax
     ; size by radius (large radius = near viewer = big)
-    mov eax, edx
-    cmp eax, 180
-    jge .rs_sz3
-    cmp eax, 50
-    jge .rs_sz2
     mov dword [rs_size], 1
-    jmp .rs_col
-.rs_sz2:
+    cmp edx, 50
+    jl .rs_col
     mov dword [rs_size], 2
-    jmp .rs_col
-.rs_sz3:
+    cmp edx, 180
+    jl .rs_col
     mov dword [rs_size], 3
 .rs_col:
     ; brightness by radius (near = bright white)
-    mov eax, edx
-    cmp eax, 220
-    jge .rs_cb
-    cmp eax, 80
-    jge .rs_cl
     mov dword [rs_col], 0x00475569
-    jmp .rs_draw
-.rs_cl:
+    cmp edx, 80
+    jl .rs_draw
     mov dword [rs_col], 0x00BFDBFE
-    jmp .rs_draw
-.rs_cb:
+    cmp edx, 220
+    jl .rs_draw
     mov dword [rs_col], 0x00FFFFFF
 .rs_draw:
-    push dword [rs_col]
-    push dword [rs_size]
-    push dword [rs_size]
-    push dword [rs_sy]
-    push dword [rs_sx]
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    ; clamp so the star square stays inside the scene
+    mov eax, [rs_size]
+    mov ecx, DS_W
+    sub ecx, eax
+    cmp dword [rs_sx], ecx
+    jle .rs_cx
+    mov [rs_sx], ecx
+.rs_cx:
+    mov ecx, DS_H
+    sub ecx, eax
+    cmp dword [rs_sy], ecx
+    jle .rs_cy
+    mov [rs_sy], ecx
+.rs_cy:
+    mov edx, [rs_sy]
+    imul edx, PD_BW
+    add edx, [rs_sx]
+    shl edx, 2
+    add edx, [pd_buf]
+    mov eax, [rs_col]
+    cmp dword [rs_size], 1
+    jne .rs_big
+    mov [edx], eax
+    jmp .rs_next
+.rs_big:
+    cmp dword [rs_size], 2
+    jne .rs_3x3
+    mov [edx], eax
+    mov [edx+4], eax
+    mov [edx+PD_BW*4], eax
+    mov [edx+PD_BW*4+4], eax
+    jmp .rs_next
+.rs_3x3:
+    mov [edx], eax
+    mov [edx+4], eax
+    mov [edx+8], eax
+    mov [edx+PD_BW*4], eax
+    mov [edx+PD_BW*4+4], eax
+    mov [edx+PD_BW*4+8], eax
+    mov [edx+PD_BW*8], eax
+    mov [edx+PD_BW*8+4], eax
+    mov [edx+PD_BW*8+8], eax
 .rs_next:
     inc ebx
     jmp .rs
 .rs_done:
+    pop edi
     pop esi
     pop ebx
     ret
 
-; ---- plasma (quarter-res, 4x4 blocks) ----
+; ---- plasma (quarter-res 160x92, 4x4 blocks) ----
+; Table-driven: per frame two short sine strips are built once, then every
+; cell is just s1[x] + s2[y] + s3[x+y] -> 768-entry colour LUT.  Runs at
+; 30 Hz (every 2nd tick) which is plenty smooth and keeps the mouse fluid.
 demos_render_plasma:
+    push ebx
+    push esi
+    push edi
+    push ebp
     mov eax, [frame_cnt]
-    mov [pd_t], eax
+    shr eax, 1
+    mov [pd_t], eax            ; t in 30 Hz units
+    ; s1x[x] = sine_u8[(x*8 + 2t) & 2047]
+    mov edx, eax
+    add edx, edx
+    xor ecx, ecx
+.pl_s1:
+    mov eax, ecx
+    shl eax, 3
+    add eax, edx
+    and eax, 2047
+    movzx eax, byte [sine_u8+eax]
+    mov [pl_s1x+ecx], al
+    inc ecx
+    cmp ecx, 160
+    jb .pl_s1
+    ; s3k[k] = sine_u8[(k*5 + 6t) & 2047], k = 0..255
+    mov edx, [pd_t]
+    imul edx, edx, 6
+    xor ecx, ecx
+.pl_s3:
+    mov eax, ecx
+    imul eax, eax, 5
+    add eax, edx
+    and eax, 2047
+    movzx eax, byte [sine_u8+eax]
+    mov [pl_s3k+ecx], al
+    inc ecx
+    cmp ecx, 256
+    jb .pl_s3
+    ; quarter rows
     mov dword [pd_qy], 0
 .pl_qy:
     mov ebx, [pd_qy]
     cmp ebx, 92
-    jae .pl_done
-    mov dword [pd_qx], 0
-.pl_qc:
-    mov esi, [pd_qx]
-    cmp esi, 160
-    jae .pl_qc_done
-    mov eax, esi
-    shl eax, 3
-    add eax, [pd_t]
-    and eax, 2047
-    movzx eax, byte [sine_u8+eax]
-    mov [pd_s1], eax
+    jae .pl_expand
+    ; s2 = sine_u8[(qy*8 - 4t) & 2047]
     mov eax, ebx
     shl eax, 3
     mov edx, [pd_t]
-    add edx, edx
+    shl edx, 2
     sub eax, edx
     and eax, 2047
     movzx eax, byte [sine_u8+eax]
-    mov [pd_s2], eax
-    mov eax, esi
-    add eax, ebx
-    imul eax, eax, 5
-    mov edx, [pd_t]
-    add edx, edx
-    add edx, [pd_t]
+    mov edx, eax               ; edx = s2
+    mov esi, pl_s3k
+    add esi, ebx               ; &s3k[qy]
+    mov edi, pd_qcolors
+    xor ecx, ecx
+.pl_qx:
+    movzx eax, byte [pl_s1x+ecx]
     add eax, edx
-    and eax, 2047
-    movzx eax, byte [sine_u8+eax]
-    mov [pd_s3], eax
-    mov eax, [pd_s1]
-    add eax, [pd_s2]
-    add eax, [pd_s3]
-    imul eax, eax, 85
-    shr eax, 8
-    mov edx, eax
-    shl edx, 2
-    add edx, wheel32
-    mov edx, [edx]
-    mov ecx, esi
-    shl ecx, 2
-    add ecx, pd_qcolors
-    mov [ecx], edx
-    inc dword [pd_qx]
-    jmp .pl_qc
-.pl_qc_done:
-    mov dword [pd_py], 0
-.pl_py:
-    mov eax, ebx
-    shl eax, 2
-    add eax, [pd_py]
-    imul eax, eax, 2560
-    add eax, [pd_buf]
-    mov edi, eax
-    mov dword [pd_qx], 0
-.pl_exp:
-    mov esi, [pd_qx]
-    cmp esi, 160
-    jae .pl_exp_done
-    mov ecx, esi
-    shl ecx, 2
-    add ecx, pd_qcolors
-    mov edx, [ecx]
-    mov [edi], edx
-    mov [edi+4], edx
-    mov [edi+8], edx
-    mov [edi+12], edx
-    add edi, 16
-    inc dword [pd_qx]
-    jmp .pl_exp
-.pl_exp_done:
-    inc dword [pd_py]
-    mov eax, [pd_py]
-    cmp eax, 4
-    jl .pl_py
+    movzx ebp, byte [esi+ecx]
+    add eax, ebp
+    mov eax, [pl_lut+eax*4]
+    mov [edi], eax
+    add edi, 4
+    inc ecx
+    cmp ecx, 160
+    jb .pl_qx
+    call demos_expand_row
     inc dword [pd_qy]
     jmp .pl_qy
-.pl_done:
+.pl_expand:
+    pop ebp
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+; demos_expand_row: expand pd_qcolors (160 dwords) into a 4-pixel-tall
+;   band at quarter-row pd_qy in [pd_buf].  Preserves ebx/esi/edi/edx/ebp.
+demos_expand_row:
+    push ebx
+    push esi
+    push edi
+    push edx
+    mov eax, [pd_qy]
+    imul eax, eax, 10240        ; qy * 4 rows * 640 px * 4 bytes
+    add eax, [pd_buf]
+    mov edi, eax
+    mov esi, pd_qcolors
+    mov ecx, 160
+.exr_qx:
+    mov eax, [esi]
+    mov [edi], eax
+    mov [edi+4], eax
+    mov [edi+8], eax
+    mov [edi+12], eax
+    add edi, 16
+    add esi, 4
+    dec ecx
+    jnz .exr_qx
+    ; copy the row just written into the 3 rows below it
+    mov esi, edi
+    sub esi, PD_BW*4
+    mov edx, 3
+.exr_copy:
+    push esi
+    push edi
+    mov ecx, PD_BW
+    rep movsd
+    pop edi
+    pop esi
+    add edi, PD_BW*4
+    dec edx
+    jnz .exr_copy
+    pop edx
+    pop edi
+    pop esi
+    pop ebx
+    ret
+
+; ---- tunnel: precomputed phase map + rotating rainbow wheel ----
+demos_render_tunnel:
+    push ebx
+    push esi
+    push edi
+    mov edx, [frame_cnt]
+    add edx, edx
+    and edx, 255               ; colour rotation phase
+    mov dword [pd_qy], 0
+.tu_qy:
+    mov ebx, [pd_qy]
+    cmp ebx, 92
+    jae .tu_expand
+    mov esi, ebx
+    imul esi, esi, 160
+    add esi, tunnel_base
+    mov edi, pd_qcolors
+    xor ecx, ecx
+.tu_qx:
+    movzx eax, byte [esi+ecx]
+    add eax, edx
+    and eax, 255
+    mov eax, [wheel32+eax*4]
+    mov [edi], eax
+    add edi, 4
+    inc ecx
+    cmp ecx, 160
+    jb .tu_qx
+    call demos_expand_row
+    inc dword [pd_qy]
+    jmp .tu_qy
+.tu_expand:
+    pop edi
+    pop esi
+    pop ebx
     ret
 
 ; ---- bouncing balls ----
@@ -917,76 +1124,104 @@ demos_render_balls:
     push ebx
     push esi
     push edi
-    push dword 0x000A0A1A
-    push dword DS_H
-    push dword DS_W
-    push dword 0
-    push dword 0
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    fill_rect_call [pd_buf], PD_BW, PD_BH, 0, 0, DS_W, DS_H, 0x000A0A1A
     xor ebx, ebx
 .rb:
     cmp ebx, 6
     jae .rb_done
-    mov edi, ebx
-    imul edi, edi, 20
-    add edi, balls
-    mov eax, [edi]
+    mov esi, ebx
+    imul esi, esi, 20
+    add esi, balls
+    mov eax, [esi]
     mov [rb_bx], eax
-    mov eax, [edi+4]
+    mov eax, [esi+4]
     mov [rb_by], eax
-    mov eax, [edi+16]
+    mov eax, [esi+16]
     mov [rb_col], eax
     mov dword [rb_dy], -14
 .rb_dy:
     mov eax, [rb_dy]
     cmp eax, 14
     jg .rb_dydone
-    mov edx, eax
-    sar edx, 31
-    xor edx, eax
-    sub edx, eax              ; ady=|dy|
-    mov ecx, edx
-    shl ecx, 2
-    add ecx, ball_hw
-    mov ecx, [ecx]            ; hw
-    push dword [rb_col]
-    push dword 1
-    mov eax, ecx
-    add eax, eax
-    inc eax
-    push eax                  ; w=2*hw+1
-    mov eax, [rb_by]
-    add eax, [rb_dy]
-    push eax                  ; y
-    mov eax, [rb_bx]
+    ; y = by + dy
+    mov edx, [rb_by]
+    add edx, eax
+    cmp edx, 0
+    jl .rb_dynext
+    cmp edx, DS_H
+    jge .rb_dynext
+    ; hw = ball_hw[|dy|]
+    mov ecx, eax
+    sar ecx, 31
+    xor eax, ecx
     sub eax, ecx
-    push eax                  ; x
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    mov ecx, [ball_hw + eax*4]
+    ; x0 = bx - hw, x1 = bx + hw (inclusive), clipped
+    mov edi, [rb_bx]
+    sub edi, ecx
+    mov eax, [rb_bx]
+    add eax, ecx
+    cmp edi, 0
+    jge .rb_x0
+    xor edi, edi
+.rb_x0:
+    cmp eax, DS_W-1
+    jl .rb_x1
+    mov eax, DS_W-1
+.rb_x1:
+    cmp edi, eax
+    jg .rb_dynext
+    sub eax, edi
+    inc eax                    ; width
+    ; ptr = pd_buf + (y*640 + x0)*4
+    imul edx, PD_BW
+    add edx, edi
+    shl edx, 2
+    add edx, [pd_buf]
+    mov edi, edx
+    mov ecx, eax
+    mov eax, [rb_col]
+    rep stosd
+.rb_dynext:
     inc dword [rb_dy]
     jmp .rb_dy
 .rb_dydone:
-    push dword 0x00FFFFFF
-    push dword 4
-    push dword 4
+    ; glossy highlight 4x4 near the top-left
     mov eax, [rb_by]
     sub eax, 6
-    push eax
-    mov eax, [rb_bx]
-    sub eax, 6
-    push eax
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    mov edx, [rb_bx]
+    sub edx, 6
+    cmp eax, 0
+    jl .rb_hi_done
+    cmp eax, DS_H-4
+    jge .rb_hi_done
+    cmp edx, 0
+    jl .rb_hi_done
+    cmp edx, DS_W-4
+    jge .rb_hi_done
+    imul eax, PD_BW
+    add eax, edx
+    shl eax, 2
+    add eax, [pd_buf]
+    mov edi, eax
+    mov eax, 0x00FFFFFF
+    mov [edi], eax
+    mov [edi+4], eax
+    mov [edi+8], eax
+    mov [edi+12], eax
+    mov [edi+PD_BW*4], eax
+    mov [edi+PD_BW*4+4], eax
+    mov [edi+PD_BW*4+8], eax
+    mov [edi+PD_BW*4+12], eax
+    mov [edi+PD_BW*8], eax
+    mov [edi+PD_BW*8+4], eax
+    mov [edi+PD_BW*8+8], eax
+    mov [edi+PD_BW*8+12], eax
+    mov [edi+PD_BW*12], eax
+    mov [edi+PD_BW*12+4], eax
+    mov [edi+PD_BW*12+8], eax
+    mov [edi+PD_BW*12+12], eax
+.rb_hi_done:
     inc ebx
     jmp .rb
 .rb_done:
@@ -995,26 +1230,21 @@ demos_render_balls:
     pop ebx
     ret
 
-; ---- selector bar ----
+; ---- selector bar (4 scene buttons) ----
+DRB_N   equ 4
+DRB_W   equ 132
+DRB_GAP equ 16
+DRB_X0  equ 32
 demos_render_bar:
     push ebx
-    push dword 0x000F172A
-    push dword 32
-    push dword DS_W
-    push dword DS_H
-    push dword 0
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    fill_rect_call [pd_buf], PD_BW, PD_BH, 0, DS_H, DS_W, 32, 0x000F172A
     xor ebx, ebx
 .drb:
-    cmp ebx, 3
+    cmp ebx, DRB_N
     jae .drb_done
     mov eax, ebx
-    imul eax, eax, 170
-    add eax, 75
+    imul eax, eax, DRB_W + DRB_GAP
+    add eax, DRB_X0
     mov [drb_bx], eax
     movzx ecx, byte [demos_scene]
     cmp ebx, ecx
@@ -1026,16 +1256,7 @@ demos_render_bar:
     mov dword [drb_bgcol], 0x001E293B
     mov dword [drb_txcol], 0x00E5E7EB
 .drb_fill:
-    push dword [drb_bgcol]
-    push dword 24
-    push dword 150
-    push dword 372
-    push dword [drb_bx]
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    call fill_rect
-    add esp, 32
+    fill_rect_call [pd_buf], PD_BW, PD_BH, [drb_bx], DS_H + 4, DRB_W, 24, [drb_bgcol]
     mov eax, ebx
     shl eax, 2
     add eax, demo_btn_lbl
@@ -1045,28 +1266,20 @@ demos_render_bar:
     push dword font_ui
     call text_width
     add esp, 8
-    mov ecx, 150
+    mov ecx, DRB_W
     sub ecx, eax
     sar ecx, 1
     add ecx, [drb_bx]
     mov [drb_tx], ecx
-    push dword [drb_lbl]
-    push dword [drb_txcol]
-    push dword 374
-    push dword [drb_tx]
-    push dword PD_BH
-    push dword PD_BW
-    push dword [pd_buf]
-    push dword font_ui
-    call draw_text
-    add esp, 32
+    draw_text_call font_ui, [pd_buf], PD_BW, PD_BH, [drb_tx], DS_H + 5, [drb_txcol], [drb_lbl]
     inc ebx
     jmp .drb
 .drb_done:
     pop ebx
     ret
 
-; app_demos_anim(buf,bw,bh): advance + render (preserves ebx/esi/edi)
+; app_demos_anim(buf,bw,bh): advance + render scene at 30 Hz (every 2nd
+; tick) -> EAX=1 when redrawn, 0 when skipped.  A click forces a frame.
 app_demos_anim:
     push ebp
     mov ebp, esp
@@ -1075,44 +1288,50 @@ app_demos_anim:
     push edi
     mov eax, [ebp+8]
     mov [pd_buf], eax
+    cmp byte [demos_force], 0
+    jne .ad_go
+    test dword [frame_cnt], 1
+    jz .ad_go
+    xor eax, eax
+    jmp .ad_ret
+.ad_go:
+    mov byte [demos_force], 0
     call demos_advance
-    call demos_render
+    call demos_render_scene
+    mov eax, 1
+.ad_ret:
     pop edi
     pop esi
     pop ebx
     pop ebp
     ret
 
-; app_demos_click(): scene button hit-test
+; app_demos_click(): scene button hit-test (4 buttons)
 app_demos_click:
     cmp dword [click_ly], DS_H
     jl .adc_done
     mov eax, [click_lx]
-    cmp eax, 75
+    sub eax, DRB_X0
     jl .adc_done
-    cmp eax, 225
-    jge .adc_b1
-    mov byte [demos_scene], 0
-    ret
-.adc_b1:
-    cmp eax, 245
-    jl .adc_done
-    cmp eax, 395
-    jge .adc_b2
-    mov byte [demos_scene], 1
-    ret
-.adc_b2:
-    cmp eax, 415
-    jl .adc_done
-    cmp eax, 565
+    xor edx, edx
+    mov ecx, DRB_W + DRB_GAP
+    div ecx                     ; eax = button index, edx = offset in cell
+    cmp eax, DRB_N
+    jae .adc_done
+    cmp edx, DRB_W
     jge .adc_done
-    mov byte [demos_scene], 2
+    cmp al, [demos_scene]
+    je .adc_done
+    mov [demos_scene], al
+    mov byte [demos_force], 1
+    call demos_render_bar
 .adc_done:
     ret
 
 s_demo_stars:  db "STARS", 0
 s_demo_plasma: db "PLASMA", 0
 s_demo_balls:  db "BALLS", 0
+s_demo_tunnel: db "TUNNEL", 0
 
 ; =====================================================================
 ;  MUSIC app - chiptune player (PIT ch2) + selectable playlist
@@ -1228,19 +1447,44 @@ app_music_tick:
     pop ebx
     ret
 
-; app_music_click(): play/pause button + playlist row hit-test
+; app_music_click(): prev / play-pause / next buttons + playlist row hit-test
 app_music_click:
-    ; play/pause button (520,12,100,30)
-    mov eax, [click_lx]
-    cmp eax, 520
-    jl .mc_list
-    cmp eax, 620
-    jge .mc_done
     mov eax, [click_ly]
     cmp eax, 12
-    jl .mc_done
+    jl .mc_list
     cmp eax, 42
-    jge .mc_done
+    jge .mc_list
+    mov eax, [click_lx]
+    cmp eax, 424
+    jl .mc_list
+    cmp eax, 468
+    jl .mc_prev
+    cmp eax, 476
+    jl .mc_done
+    cmp eax, 576
+    jl .mc_toggle
+    cmp eax, 584
+    jl .mc_done
+    cmp eax, 628
+    jl .mc_next
+    jmp .mc_list
+.mc_prev:
+    movzx eax, byte [mus_song]
+    dec eax
+    and eax, MUS_SONGS-1
+    jmp .mc_switch
+.mc_next:
+    movzx eax, byte [mus_song]
+    inc eax
+    and eax, MUS_SONGS-1
+.mc_switch:
+    mov [mus_song], al
+    mov word [mus_pos], 0
+    mov word [mus_note_ctr], 0
+    mov word [cur_div], 0
+    mov byte [mus_on], 1
+    jmp .mc_done
+.mc_toggle:
     cmp byte [mus_on], 0
     je .mc_on
     mov byte [mus_on], 0
@@ -1275,32 +1519,13 @@ app_music_click:
 .mc_done:
     ret
 
-; music_render(): background + header + playlist + visualiser
+; music_render(): background + header + playlist (full render; on state changes)
 music_render:
     push ebx
-    ; energy from current note divisor
-    mov eax, [mus_on]
-    test eax, eax
-    jz .mr_lo
-    movzx eax, word [cur_div]
-    test eax, eax
-    jz .mr_lo
-    mov edx, 3000
-    sub edx, eax
-    shr edx, 3
-    cmp edx, 250
-    jle .mr_en
-    mov edx, 250
-    jmp .mr_en
-.mr_lo:
-    mov edx, 18
-.mr_en:
-    mov [mr_en], edx
-    ; background
     fill_rect_call [m_buf], MBW, MBH, 0, 0, MBW, MBH, 0x001A1030
     ; title
-    draw_text_call font_bold, [m_buf], MBW, MBH, 20, 12, 0x00F0ABFC, s_mu_title
-    ; status text, right-aligned before the button
+    draw_text_call font_bold, [m_buf], MBW, MBH, 20, 10, 0x00F0ABFC, s_mu_title
+    ; status text, right-aligned before the transport buttons
     cmp byte [mus_on], 0
     je .mr_stat_off
     mov dword [mr_fg], 0x00A7F3D0
@@ -1315,11 +1540,34 @@ music_render:
     push dword font_ui
     call text_width
     add esp, 8
-    mov ecx, 506
+    mov ecx, 412
     sub ecx, eax
     mov [mr_lx], ecx
-    draw_text_call font_ui, [m_buf], MBW, MBH, [mr_lx], 17, [mr_fg], [mr_lbl]
-    ; play/pause button (520,12,100,30)
+    draw_text_call font_ui, [m_buf], MBW, MBH, [mr_lx], 14, [mr_fg], [mr_lbl]
+    ; transport buttons: PREV (424..468), PLAY/PAUSE (476..576), NEXT (584..628)
+    fill_rect_call [m_buf], MBW, MBH, 424, 12, 44, 30, 0x00334155
+    push dword s_mu_prev
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, 44
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, 424
+    mov [mr_lx], ecx
+    draw_text_call font_bold, [m_buf], MBW, MBH, [mr_lx], 13, 0x00E5E7EB, s_mu_prev
+    fill_rect_call [m_buf], MBW, MBH, 584, 12, 44, 30, 0x00334155
+    push dword s_mu_next
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, 44
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, 584
+    mov [mr_lx], ecx
+    draw_text_call font_bold, [m_buf], MBW, MBH, [mr_lx], 13, 0x00E5E7EB, s_mu_next
+    ; play/pause button (476..576)
     cmp byte [mus_on], 0
     je .mr_btnoff
     mov dword [mr_bgc], 0x00F0ABFC
@@ -1332,7 +1580,7 @@ music_render:
     mov eax, s_mu_play
 .mr_btn:
     mov [mr_lbl], eax
-    fill_rect_call [m_buf], MBW, MBH, 520, 12, 100, 30, [mr_bgc]
+    fill_rect_call [m_buf], MBW, MBH, 476, 12, 100, 30, [mr_bgc]
     push dword [mr_lbl]
     push dword font_ui
     call text_width
@@ -1340,7 +1588,7 @@ music_render:
     mov ecx, 100
     sub ecx, eax
     sar ecx, 1
-    add ecx, 520
+    add ecx, 476
     mov [mr_lx], ecx
     draw_text_call font_ui, [m_buf], MBW, MBH, [mr_lx], 17, [mr_txc], [mr_lbl]
     ; ---- playlist rows ----
@@ -1377,7 +1625,7 @@ music_render:
     fill_rect_call [m_buf], MBW, MBH, MUS_LIST_X, [mr_rowy], 4, MUS_ROW_H, 0x00F0ABFC
 .mr_nobar:
     mov eax, [mr_rowy]
-    add eax, 12
+    add eax, 9
     mov [mr_ny], eax
     mov eax, [mr_rowy]
     add eax, 2
@@ -1409,7 +1657,42 @@ music_render:
     inc ebx
     jmp .mr_rows
 .mr_rows_done:
-    ; ---- visualiser: 32 bars, baseline y=386 ----
+    call music_render_bars
+    pop ebx
+    ret
+
+; app_music_anim_bars(buf,bw,bh): fast per-tick redraw of the visualiser only
+app_music_anim_bars:
+    push ebp
+    mov ebp, esp
+    mov eax, [ebp+8]
+    mov [m_buf], eax
+    call music_render_bars
+    pop ebp
+    ret
+
+; music_render_bars(): clear the visualiser strip (y 276..400) and draw 32 bars
+music_render_bars:
+    push ebx
+    fill_rect_call [m_buf], MBW, MBH, 0, MUS_BARS_Y, MBW, MUS_BARS_H, 0x001A1030
+    ; energy from current note divisor
+    mov eax, [mus_on]
+    test eax, eax
+    jz .mrb_lo
+    movzx eax, word [cur_div]
+    test eax, eax
+    jz .mrb_lo
+    mov edx, 3000
+    sub edx, eax
+    shr edx, 3
+    cmp edx, 250
+    jle .mrb_en
+    mov edx, 250
+    jmp .mrb_en
+.mrb_lo:
+    mov edx, 18
+.mrb_en:
+    mov [mr_en], edx
     xor ebx, ebx
 .mr_bar:
     cmp ebx, 32
@@ -1424,8 +1707,9 @@ music_render:
     sub eax, 128
     mov edx, eax
     sar edx, 31
-    xor edx, eax
-    sub edx, eax                      ; v = |sine - 128|
+    xor eax, edx
+    sub eax, edx                      ; v = |sine - 128|
+    mov edx, eax
     imul edx, [mr_en]
     shr edx, 8
     add edx, 6
@@ -1458,6 +1742,8 @@ music_render:
     pop ebx
     ret
 
+s_mu_prev:       db "|<", 0
+s_mu_next:       db ">|", 0
 s_mu_play:       db "PLAY", 0
 s_mu_pause:      db "PAUSE", 0
 s_mu_status_on:  db "Playing", 0
@@ -1652,7 +1938,7 @@ tm_str         dd 0
 
 s_term_prompt:  db "demoos> ", 0
 s_term_prompt7: db "demoos>", 0
-s_tm_banner1:   db "DemoOS Terminal 2.0", 0
+s_tm_banner1:   db "DemoOS Terminal 2.1", 0
 s_tm_banner2:   db "Type 'help' to see the available commands.", 0
 s_tm_blank:     db 0
 
@@ -1681,9 +1967,10 @@ s_tm_help:
     db "  reboot     restart the desktop", 0
 s_tm_unk:   db "Unknown command: ", 0
 s_tm_unk2:  db "Type 'help' for the list of commands.", 0
-s_tm_ver1:  db "DemoOS 2.0 - 32-bit x86, NASM", 0
+s_tm_ver1:  db "DemoOS 2.1 - 32-bit x86, NASM", 0
 s_tm_ver2:  db "Display 1280x800x32 VBE - PS/2 mouse + keyboard", 0
-s_tm_ls:    db "Terminal   Paint   Music   Demos   Settings   About", 0
+s_tm_ls:    db "Terminal   Paint   Music   Demos", 0
+s_tm_ls2:   db "Calculator   Calendar   Settings   About", 0
 s_tm_who:   db "user", 0
 s_tm_up1:   db "Uptime: ", 0
 s_tm_up2:   db " s (", 0
@@ -1966,6 +2253,8 @@ term_exec:
 .tx_ls:
     mov esi, s_tm_ls
     call term_line
+    mov esi, s_tm_ls2
+    call term_line
     jmp .tx_done
 .tx_whoami:
     mov esi, s_tm_who
@@ -2198,6 +2487,7 @@ s_set_anim:  db "Animations", 0
 s_wall_mid:  db "Midnight", 0
 s_wall_oce:  db "Ocean", 0
 s_wall_sun:  db "Sunset", 0
+s_wall_aur:  db "Aurora", 0
 s_set_on:    db "On", 0
 s_set_off:   db "Off", 0
 s_set_hint:  db "Click an option, or use Up/Down to select and Left/Right to change.", 0
@@ -2319,7 +2609,7 @@ app_settings:
     push dword s_wall_mid
     push dword 132
     push dword SET_ROW_Y0
-    push dword 228
+    push dword 104
     call set_chip
     add esp, 20
     xor esi, esi
@@ -2329,9 +2619,9 @@ app_settings:
 .s_w1:
     push esi
     push dword s_wall_oce
-    push dword 116
+    push dword 88
     push dword SET_ROW_Y0
-    push dword 368
+    push dword 244
     call set_chip
     add esp, 20
     xor esi, esi
@@ -2341,9 +2631,21 @@ app_settings:
 .s_w2:
     push esi
     push dword s_wall_sun
-    push dword 116
+    push dword 88
     push dword SET_ROW_Y0
-    push dword 492
+    push dword 340
+    call set_chip
+    add esp, 20
+    xor esi, esi
+    cmp dword [g_wall], 3
+    jne .s_w3
+    inc esi
+.s_w3:
+    push esi
+    push dword s_wall_aur
+    push dword 88
+    push dword SET_ROW_Y0
+    push dword 436
     call set_chip
     add esp, 20
     fill_rect_call [st_buf], [st_bw], [st_bh], 28, SET_ROW_Y0 + 62, 584, 1, 0x00243450
@@ -2482,25 +2784,32 @@ app_settings_click:
     jge .sk_row1
     mov dword [settings_sel], 0
     mov eax, [click_lx]
-    cmp eax, 228
+    cmp eax, 132
     jl .sc_done
-    cmp eax, 360
+    cmp eax, 236
     jl .sk_w0
-    cmp eax, 368
+    cmp eax, 244
     jl .sc_done
-    cmp eax, 484
+    cmp eax, 332
     jl .sk_w1
-    cmp eax, 492
+    cmp eax, 340
     jl .sc_done
-    cmp eax, 608
+    cmp eax, 428
+    jl .sk_w2
+    cmp eax, 436
+    jl .sc_done
+    cmp eax, 524
     jge .sc_done
-    mov dword [g_wall], 2
+    mov dword [g_wall], 3
     jmp .sk_wall
 .sk_w0:
     mov dword [g_wall], 0
     jmp .sk_wall
 .sk_w1:
     mov dword [g_wall], 1
+    jmp .sk_wall
+.sk_w2:
+    mov dword [g_wall], 2
 .sk_wall:
     call apply_wallpaper
     jmp .sc_done
@@ -2607,9 +2916,9 @@ app_settings_key:
     add edx, eax
     cmp edx, 0
     jge .ky_w1
-    mov edx, 2
+    mov edx, 3
 .ky_w1:
-    cmp edx, 3
+    cmp edx, 4
     jl .ky_w2
     xor edx, edx
 .ky_w2:
@@ -2623,3 +2932,1141 @@ app_settings_key:
     pop ebx
     pop eax
     ret
+
+; =====================================================================
+;  CALCULATOR app (APP_CALC)
+; =====================================================================
+CALC_DISP_X  equ 20
+CALC_DISP_Y  equ 14
+CALC_DISP_W  equ 600
+CALC_DISP_H  equ 92
+CALC_BX0     equ 21
+CALC_BY0     equ 116
+CALC_BW      equ 142
+CALC_BH      equ 46
+CALC_BGAP    equ 10
+CALC_RGAP    equ 8
+CALC_STEPX   equ CALC_BW + CALC_BGAP
+CALC_STEPY   equ CALC_BH + CALC_RGAP
+
+calc_acc    dd 0
+calc_cur    dd 0
+calc_op     db 0
+calc_new    db 0
+calc_dec    db 0
+calc_err    db 0
+calc_100    dd 100
+calc_maxf   dd 999999999.0
+calc_dm     dd 0
+calc_fr     dd 0
+calc_tmp    times 16 db 0
+calc_buf    times 32 db 0
+calc_opbuf  db ' ', '?', 0
+calc_opsym  db 0, ' ', '+', '-', 'x', '/'
+calc_digits db 0,0,0,0, 7,8,9,0, 4,5,6,0, 1,2,3,0, 0,0,0
+calc_digmap db 16,12,13,14,8,9,10,4,5,6
+calc_keys:
+    dd s_ck_c, s_ck_pm, s_ck_pct, s_ck_div
+    dd s_ck_7, s_ck_8, s_ck_9, s_ck_mul
+    dd s_ck_4, s_ck_5, s_ck_6, s_ck_sub
+    dd s_ck_1, s_ck_2, s_ck_3, s_ck_add
+    dd s_ck_0, s_ck_dot, s_ck_eq
+calc_keybg:
+    dd 0x004C1F28
+    dd 0x001C2A4C, 0x001C2A4C, 0x001C2A4C
+    dd 0x001E293B, 0x001E293B, 0x001E293B, 0x001C2A4C
+    dd 0x001E293B, 0x001E293B, 0x001E293B, 0x001C2A4C
+    dd 0x001E293B, 0x001E293B, 0x001E293B, 0x001C2A4C
+    dd 0x001E293B, 0x001E293B, 0x0038BDF8
+calc_keyfg:
+    dd 0x00FCA5A5
+    dd 0x007DD3FC, 0x007DD3FC, 0x007DD3FC
+    dd 0x00F1F5F9, 0x00F1F5F9, 0x00F1F5F9, 0x007DD3FC
+    dd 0x00F1F5F9, 0x00F1F5F9, 0x00F1F5F9, 0x007DD3FC
+    dd 0x00F1F5F9, 0x00F1F5F9, 0x00F1F5F9, 0x007DD3FC
+    dd 0x00F1F5F9, 0x00F1F5F9, 0x000A0F1E
+calc_row   dd 0
+calc_coli  dd 0
+calc_kw    dd 0
+calc_kx    dd 0
+calc_ky    dd 0
+calc_kbg   dd 0
+calc_kfg   dd 0
+calc_kstr  dd 0
+calc_str   dd 0
+calc_col   dd 0
+calc_tw    dd 0
+calc_tx    dd 0
+calc_ty    dd 0
+
+; calc_dec_for: EAX = scaled value -> ECX = display decimals (0, 2 or 3)
+calc_dec_for:
+    test eax, eax
+    jns .cdf_p
+    neg eax
+.cdf_p:
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    test edx, edx
+    jz .cdf_0
+    mov eax, edx
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    test edx, edx
+    jz .cdf_2
+    mov ecx, 3
+    ret
+.cdf_2:
+    mov ecx, 2
+    ret
+.cdf_0:
+    xor ecx, ecx
+    ret
+
+; calc_fmt: EAX = scaled value, ECX = decimals (0,1,2,3) -> calc_buf
+calc_fmt:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov ebx, ecx
+    mov edi, calc_buf
+    test eax, eax
+    jns .cf_pos
+    mov byte [edi], '-'
+    inc edi
+    neg eax
+.cf_pos:
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    mov [calc_fr], edx
+    mov esi, calc_tmp + 15
+    mov byte [esi], 0
+    mov ecx, 10
+.cf_iloop:
+    xor edx, edx
+    div ecx
+    add dl, '0'
+    dec esi
+    mov [esi], dl
+    test eax, eax
+    jnz .cf_iloop
+.cf_icopy:
+    mov al, [esi]
+    test al, al
+    jz .cf_frac
+    mov [edi], al
+    inc edi
+    inc esi
+    jmp .cf_icopy
+.cf_frac:
+    test ebx, ebx
+    jz .cf_end
+    mov byte [edi], '.'
+    inc edi
+    cmp ebx, 2
+    jb .cf_end
+    mov eax, [calc_fr]
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    add al, '0'
+    mov [edi], al
+    inc edi
+    cmp ebx, 3
+    jb .cf_end
+    add dl, '0'
+    mov [edi], dl
+    inc edi
+.cf_end:
+    mov byte [edi], 0
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; calc_do_op: compute calc_acc <op> calc_cur -> calc_cur (or set err)
+calc_do_op:
+    push ebx
+    push ecx
+    movzx ebx, byte [calc_op]
+    cmp ebx, 1
+    je .do_add
+    cmp ebx, 2
+    je .do_sub
+    cmp ebx, 3
+    je .do_mul
+    cmp ebx, 4
+    je .do_div
+    jmp .do_done
+.do_add:
+    mov eax, [calc_acc]
+    add eax, [calc_cur]
+    jo .do_err
+    jmp .do_range
+.do_sub:
+    mov eax, [calc_acc]
+    sub eax, [calc_cur]
+    jo .do_err
+    jmp .do_range
+.do_mul:
+    fild dword [calc_acc]
+    fild dword [calc_cur]
+    fmulp st1, st0
+    fidiv dword [calc_100]
+    jmp .do_fin
+.do_div:
+    cmp dword [calc_cur], 0
+    je .do_err
+    fild dword [calc_acc]
+    fimul dword [calc_100]
+    fild dword [calc_cur]
+    fdivp st1, st0
+.do_fin:
+    fabs
+    fld dword [calc_maxf]
+    fcomip st0, st1
+    jb .do_ferr
+    fistp dword [calc_cur]
+    mov eax, [calc_cur]
+.do_range:
+    cmp eax, 999999999
+    jg .do_err
+    cmp eax, -999999999
+    jl .do_err
+    mov [calc_cur], eax
+    jmp .do_done
+.do_ferr:
+    fstp st0
+.do_err:
+    mov byte [calc_err], 1
+    mov dword [calc_cur], 0
+.do_done:
+    pop ecx
+    pop ebx
+    ret
+
+; calc_apply: EAX = key index 0..18
+calc_apply:
+    push ebx
+    push ecx
+    push edx
+    mov ebx, eax
+    test ebx, ebx
+    jnz .ca_notc
+    mov dword [calc_acc], 0
+    mov dword [calc_cur], 0
+    mov byte [calc_op], 0
+    mov byte [calc_new], 0
+    mov byte [calc_dec], 0
+    mov byte [calc_err], 0
+    jmp .ca_done
+.ca_notc:
+    cmp byte [calc_err], 0
+    jne .ca_done
+    cmp ebx, 1
+    je .ca_pm
+    cmp ebx, 2
+    je .ca_pct
+    cmp ebx, 3
+    je .ca_op
+    cmp ebx, 7
+    je .ca_op
+    cmp ebx, 11
+    je .ca_op
+    cmp ebx, 15
+    je .ca_op
+    cmp ebx, 18
+    je .ca_eq
+    cmp ebx, 17
+    je .ca_dot
+    ; digit
+    movzx edx, byte [calc_digits + ebx]
+    cmp byte [calc_new], 0
+    je .ca_dig_go
+    mov dword [calc_cur], 0
+    mov byte [calc_dec], 0
+    mov byte [calc_new], 0
+.ca_dig_go:
+    movzx ecx, byte [calc_dec]
+    test ecx, ecx
+    jnz .ca_dig_frac
+    mov eax, [calc_cur]
+    test eax, eax
+    jns .ca_ig_pos
+    neg eax
+.ca_ig_pos:
+    cmp eax, 99999999
+    jg .ca_done
+    imul edx, edx, 100
+    mov eax, [calc_cur]
+    imul eax, eax, 10
+    test eax, eax
+    js .ca_ig_neg
+    add eax, edx
+    cmp eax, 999999999
+    jg .ca_done
+    jmp .ca_ig_set
+.ca_ig_neg:
+    sub eax, edx
+    cmp eax, -999999999
+    jl .ca_done
+.ca_ig_set:
+    mov [calc_cur], eax
+    jmp .ca_done
+.ca_dig_frac:
+    cmp ecx, 3
+    jae .ca_done
+    imul edx, edx, 10
+    cmp ecx, 2
+    jne .ca_df_add
+    movzx edx, byte [calc_digits + ebx]
+.ca_df_add:
+    mov eax, [calc_cur]
+    test eax, eax
+    js .ca_df_neg
+    add eax, edx
+    jmp .ca_df_set
+.ca_df_neg:
+    sub eax, edx
+.ca_df_set:
+    mov [calc_cur], eax
+    inc byte [calc_dec]
+    jmp .ca_done
+.ca_pm:
+    mov eax, [calc_cur]
+    neg eax
+    mov [calc_cur], eax
+    jmp .ca_done
+.ca_pct:
+    mov eax, [calc_cur]
+    mov ecx, 100
+    cdq
+    idiv ecx
+    mov [calc_cur], eax
+    call calc_dec_for
+    mov [calc_dec], cl
+    mov byte [calc_new], 0
+    jmp .ca_done
+.ca_dot:
+    cmp byte [calc_new], 0
+    je .ca_dot_n
+    mov dword [calc_cur], 0
+    mov byte [calc_dec], 0
+    mov byte [calc_new], 0
+.ca_dot_n:
+    cmp byte [calc_dec], 0
+    jne .ca_done
+    mov byte [calc_dec], 1
+    jmp .ca_done
+.ca_op:
+    cmp byte [calc_op], 0
+    je .ca_op_store_acc
+    cmp byte [calc_new], 0
+    je .ca_op_chain
+    jmp .ca_op_set
+.ca_op_chain:
+    call calc_do_op
+    cmp byte [calc_err], 0
+    jne .ca_done
+    mov eax, [calc_cur]
+    mov [calc_acc], eax
+    call calc_dec_for
+    mov [calc_dec], cl
+    jmp .ca_op_set
+.ca_op_store_acc:
+    mov eax, [calc_cur]
+    mov [calc_acc], eax
+.ca_op_set:
+    mov eax, 1
+    cmp ebx, 15
+    je .ca_op_s
+    mov eax, 2
+    cmp ebx, 11
+    je .ca_op_s
+    mov eax, 3
+    cmp ebx, 7
+    je .ca_op_s
+    mov eax, 4
+.ca_op_s:
+    mov [calc_op], al
+    mov byte [calc_new], 1
+    jmp .ca_done
+.ca_eq:
+    cmp byte [calc_op], 0
+    je .ca_eq_n
+    call calc_do_op
+    cmp byte [calc_err], 0
+    jne .ca_done
+    mov byte [calc_op], 0
+    mov byte [calc_new], 1
+    mov eax, [calc_cur]
+    call calc_dec_for
+    mov [calc_dec], cl
+    jmp .ca_done
+.ca_eq_n:
+    mov byte [calc_new], 1
+.ca_done:
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; app_calc(buf, bw, bh)
+app_calc:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 0, 0, 640, 400, 0x000F172A
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], CALC_DISP_X, CALC_DISP_Y, CALC_DISP_W, CALC_DISP_H, 0x00131C33
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], CALC_DISP_X, CALC_DISP_Y, 4, CALC_DISP_H, 0x0038BDF8
+    ; history: acc + pending op
+    cmp byte [calc_op], 0
+    je .ac_nohist
+    cmp byte [calc_err], 0
+    jne .ac_nohist
+    mov eax, [calc_acc]
+    call calc_dec_for
+    call calc_fmt
+    push dword calc_buf
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov [calc_tw], eax
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], CALC_DISP_X+22, CALC_DISP_Y+8, 0x0094A3B8, calc_buf
+    movzx edx, byte [calc_op]
+    mov al, [calc_opsym + edx]
+    mov [calc_opbuf+1], al
+    mov eax, CALC_DISP_X + 22
+    add eax, [calc_tw]
+    add eax, 8
+    mov [calc_tx], eax
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], [calc_tx], CALC_DISP_Y+8, 0x007DD3FC, calc_opbuf
+.ac_nohist:
+    cmp byte [calc_err], 0
+    je .ac_val
+    mov dword [calc_str], s_ck_err
+    mov dword [calc_col], 0x00FCA5A5
+    jmp .ac_valdraw
+.ac_val:
+    mov eax, [calc_cur]
+    movzx ecx, byte [calc_dec]
+    call calc_fmt
+    mov dword [calc_str], calc_buf
+    mov dword [calc_col], 0x00F8FAFC
+.ac_valdraw:
+    push dword [calc_str]
+    push dword font_big
+    call text_width
+    add esp, 8
+    mov ecx, CALC_DISP_X + CALC_DISP_W - 20
+    sub ecx, eax
+    mov [calc_tx], ecx
+    draw_text_call font_big, [ebp+8], [ebp+12], [ebp+16], [calc_tx], CALC_DISP_Y+42, [calc_col], [calc_str]
+    ; keypad
+    xor ebx, ebx
+.ac_key:
+    cmp ebx, 19
+    jae .ac_done
+    cmp ebx, 16
+    jae .ac_lastrow
+    mov eax, ebx
+    shr eax, 2
+    mov [calc_row], eax
+    mov eax, ebx
+    and eax, 3
+    mov [calc_coli], eax
+    mov dword [calc_kw], CALC_BW
+    jmp .ac_geo
+.ac_lastrow:
+    mov dword [calc_row], 4
+    mov eax, ebx
+    sub eax, 16
+    mov [calc_coli], eax
+    mov dword [calc_kw], CALC_BW
+    cmp ebx, 18
+    jne .ac_geo
+    mov dword [calc_kw], CALC_BW*2 + CALC_BGAP
+.ac_geo:
+    mov eax, [calc_coli]
+    imul eax, eax, CALC_STEPX
+    add eax, CALC_BX0
+    mov [calc_kx], eax
+    mov eax, [calc_row]
+    imul eax, eax, CALC_STEPY
+    add eax, CALC_BY0
+    mov [calc_ky], eax
+    mov eax, ebx
+    shl eax, 2
+    mov edx, [calc_keybg + eax]
+    mov [calc_kbg], edx
+    mov edx, [calc_keyfg + eax]
+    mov [calc_kfg], edx
+    mov edx, [calc_keys + eax]
+    mov [calc_kstr], edx
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], [calc_kx], [calc_ky], [calc_kw], CALC_BH, [calc_kbg]
+    ; 1px top highlight
+    mov eax, [calc_ky]
+    mov [calc_ty], eax
+    mov dword [calc_col], 0x002D3F61
+    cmp ebx, 18
+    jne .ac_hl
+    mov dword [calc_col], 0x007DD3FC
+.ac_hl:
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], [calc_kx], [calc_ty], [calc_kw], 1, [calc_col]
+    push dword [calc_kstr]
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, [calc_kw]
+    sub ecx, eax
+    shr ecx, 1
+    add ecx, [calc_kx]
+    mov [calc_tx], ecx
+    mov eax, [calc_ky]
+    add eax, 10
+    mov [calc_ty], eax
+    draw_text_call font_bold, [ebp+8], [ebp+12], [ebp+16], [calc_tx], [calc_ty], [calc_kfg], [calc_kstr]
+    inc ebx
+    jmp .ac_key
+.ac_done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+; app_calc_click: uses click_lx / click_ly
+app_calc_click:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    mov eax, [click_ly]
+    sub eax, CALC_BY0
+    js .acc_ret
+    cmp eax, 5*CALC_BH + 4*CALC_RGAP
+    jae .acc_ret
+    xor edx, edx
+    mov ecx, CALC_STEPY
+    div ecx
+    mov ebx, eax
+    cmp edx, CALC_BH
+    jae .acc_ret
+    mov eax, [click_lx]
+    sub eax, CALC_BX0
+    js .acc_ret
+    cmp eax, 4*CALC_BW + 3*CALC_BGAP
+    jae .acc_ret
+    xor edx, edx
+    mov ecx, CALC_STEPX
+    div ecx
+    mov ecx, eax
+    cmp ebx, 4
+    jne .acc_narrow
+    cmp ecx, 2
+    jne .acc_narrow
+    cmp edx, CALC_BW*2 + CALC_BGAP
+    jae .acc_ret
+    mov ebx, 18
+    jmp .acc_go
+.acc_narrow:
+    cmp edx, CALC_BW
+    jae .acc_ret
+    cmp ebx, 4
+    jae .acc_row4
+    shl ebx, 2
+    add ebx, ecx
+    jmp .acc_go
+.acc_row4:
+    add ecx, 16
+    mov ebx, ecx
+.acc_go:
+    mov eax, ebx
+    call calc_apply
+.acc_ret:
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; app_calc_key: EAX = key code
+app_calc_key:
+    push ebx
+    mov ebx, eax
+    cmp ebx, 10
+    je .ck_eq
+    cmp ebx, 8
+    je .ck_clear
+    cmp ebx, '.'
+    je .ck_dot
+    cmp ebx, '+'
+    je .ck_add
+    cmp ebx, '-'
+    je .ck_sub
+    cmp ebx, '*'
+    je .ck_mul
+    cmp ebx, 'x'
+    je .ck_mul
+    cmp ebx, 'X'
+    je .ck_mul
+    cmp ebx, '/'
+    je .ck_div
+    cmp ebx, '='
+    je .ck_eq
+    cmp ebx, '%'
+    je .ck_pct
+    cmp ebx, 'c'
+    je .ck_clear
+    cmp ebx, 'C'
+    je .ck_clear
+    cmp ebx, '0'
+    jb .ck_done
+    cmp ebx, '9'
+    ja .ck_done
+    sub ebx, '0'
+    movzx eax, byte [calc_digmap + ebx]
+    call calc_apply
+    jmp .ck_done
+.ck_dot:
+    mov eax, 17
+    call calc_apply
+    jmp .ck_done
+.ck_add:
+    mov eax, 15
+    call calc_apply
+    jmp .ck_done
+.ck_sub:
+    mov eax, 11
+    call calc_apply
+    jmp .ck_done
+.ck_mul:
+    mov eax, 7
+    call calc_apply
+    jmp .ck_done
+.ck_div:
+    mov eax, 3
+    call calc_apply
+    jmp .ck_done
+.ck_eq:
+    mov eax, 18
+    call calc_apply
+    jmp .ck_done
+.ck_pct:
+    mov eax, 2
+    call calc_apply
+    jmp .ck_done
+.ck_clear:
+    xor eax, eax
+    call calc_apply
+.ck_done:
+    pop ebx
+    ret
+
+s_ck_c     db "C", 0
+s_ck_pm    db "+/-", 0
+s_ck_pct   db "%", 0
+s_ck_div   db "/", 0
+s_ck_mul   db "x", 0
+s_ck_sub   db "-", 0
+s_ck_add   db "+", 0
+s_ck_dot   db ".", 0
+s_ck_eq    db "=", 0
+s_ck_err   db "Error", 0
+s_ck_0     db "0", 0
+s_ck_1     db "1", 0
+s_ck_2     db "2", 0
+s_ck_3     db "3", 0
+s_ck_4     db "4", 0
+s_ck_5     db "5", 0
+s_ck_6     db "6", 0
+s_ck_7     db "7", 0
+s_ck_8     db "8", 0
+s_ck_9     db "9", 0
+
+; =====================================================================
+;  CALENDAR app (APP_CAL)
+; =====================================================================
+CAL_HDR_H    equ 64
+CAL_X0       equ 25
+CAL_Y0       equ 116
+CAL_CW       equ 80
+CAL_CH       equ 40
+CAL_GX       equ 5
+CAL_GY       equ 6
+CAL_STEPX    equ CAL_CW + CAL_GX
+CAL_STEPY    equ CAL_CH + CAL_GY
+
+cal_year   dd 2026
+cal_month  dd 12
+cal_buf    times 16 db 0
+cal_hdr    times 32 db 0
+cal_months dd s_m01, s_m02, s_m03, s_m04, s_m05, s_m06, s_m07, s_m08, s_m09, s_m10, s_m11, s_m12
+cal_wdays  dd s_wd0, s_wd1, s_wd2, s_wd3, s_wd4, s_wd5, s_wd6
+cal_mlen   db 31,28,31,30,31,30,31,31,30,31,30,31
+cal_sak    db 0,3,2,5,0,3,5,1,4,6,2,4
+cal_first  dd 0
+cal_ndays  dd 0
+cal_day    dd 0
+cal_row    dd 0
+cal_coli   dd 0
+cal_kx     dd 0
+cal_ky     dd 0
+cal_kbg    dd 0
+cal_col    dd 0
+cal_tx     dd 0
+cal_ty     dd 0
+cal_str    dd 0
+cal_is_today dd 0
+
+; cal_is_leap: EAX = year -> EAX = 1/0
+cal_is_leap:
+    push ecx
+    push edx
+    test eax, 3
+    jnz .cil_no
+    mov ecx, 100
+    xor edx, edx
+    div ecx
+    test edx, edx
+    jnz .cil_yes
+    test eax, 3
+    jz .cil_yes
+.cil_no:
+    xor eax, eax
+    jmp .cil_ret
+.cil_yes:
+    mov eax, 1
+.cil_ret:
+    pop edx
+    pop ecx
+    ret
+
+; cal_dow1: EAX = year, EDX = month -> EAX = weekday of the 1st (0=Sun..6=Sat)
+cal_dow1:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov ebx, eax
+    mov esi, edx
+    cmp esi, 3
+    jae .cd_y
+    dec ebx
+.cd_y:
+    mov edi, ebx
+    inc edi
+    mov edx, esi
+    dec edx
+    movzx eax, byte [cal_sak + edx]
+    add edi, eax
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 4
+    div ecx
+    add edi, eax
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    sub edi, eax
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 400
+    div ecx
+    add edi, eax
+    mov eax, edi
+    xor edx, edx
+    mov ecx, 7
+    div ecx
+    mov eax, edx
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; cal_day_fmt: EAX = day -> cal_buf
+cal_day_fmt:
+    push ebx
+    push edx
+    mov ebx, cal_buf
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    test eax, eax
+    jz .cdf_one
+    add al, '0'
+    mov [ebx], al
+    inc ebx
+.cdf_one:
+    add dl, '0'
+    mov [ebx], dl
+    mov byte [ebx+1], 0
+    pop edx
+    pop ebx
+    ret
+
+; cal_build_hdr: "Month YYYY" -> cal_hdr
+cal_build_hdr:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov eax, [cal_month]
+    dec eax
+    shl eax, 2
+    mov esi, [cal_months + eax]
+    mov edi, cal_hdr
+.cbh_copy:
+    mov al, [esi]
+    test al, al
+    jz .cbh_space
+    mov [edi], al
+    inc esi
+    inc edi
+    jmp .cbh_copy
+.cbh_space:
+    mov byte [edi], ' '
+    inc edi
+    mov eax, [cal_year]
+    mov ebx, 1000
+.cbh_yd:
+    xor edx, edx
+    div ebx
+    add al, '0'
+    mov [edi], al
+    inc edi
+    mov eax, edx
+    push eax
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    mov ebx, eax
+    pop eax
+    test ebx, ebx
+    jnz .cbh_yd
+    mov byte [edi], 0
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; app_cal(buf, bw, bh)
+app_cal:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    cmp byte [cal_inited], 0
+    jne .acal_ready
+    mov byte [cal_inited], 1
+    call read_rtc
+    movzx eax, word [rtc_year]
+    mov [cal_year], eax
+    movzx eax, byte [rtc_mon]
+    mov [cal_month], eax
+.acal_ready:
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 0, 0, 640, 400, 0x000F172A
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 0, 0, 640, CAL_HDR_H, 0x00131C33
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 0, CAL_HDR_H-2, 640, 2, 0x0038BDF8
+    call cal_build_hdr
+    draw_text_call font_big, [ebp+8], [ebp+12], [ebp+16], 22, 13, 0x00F8FAFC, cal_hdr
+    ; nav buttons
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 424, 14, 84, 36, 0x001C2A4C
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 518, 14, 38, 36, 0x001C2A4C
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 568, 14, 38, 36, 0x001C2A4C
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 424, 14, 84, 1, 0x002D3F61
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 518, 14, 38, 1, 0x002D3F61
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], 568, 14, 38, 1, 0x002D3F61
+    push dword s_cal_today
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, 84
+    sub ecx, eax
+    shr ecx, 1
+    add ecx, 424
+    mov [cal_tx], ecx
+    draw_text_call font_ui, [ebp+8], [ebp+12], [ebp+16], [cal_tx], 21, 0x00E2E8F0, s_cal_today
+    push dword s_cal_prev
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, 38
+    sub ecx, eax
+    shr ecx, 1
+    add ecx, 518
+    mov [cal_tx], ecx
+    draw_text_call font_bold, [ebp+8], [ebp+12], [ebp+16], [cal_tx], 19, 0x007DD3FC, s_cal_prev
+    push dword s_cal_next
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, 38
+    sub ecx, eax
+    shr ecx, 1
+    add ecx, 568
+    mov [cal_tx], ecx
+    draw_text_call font_bold, [ebp+8], [ebp+12], [ebp+16], [cal_tx], 19, 0x007DD3FC, s_cal_next
+    ; weekday headers
+    xor ebx, ebx
+.acal_wd:
+    cmp ebx, 7
+    jae .acal_wd_done
+    mov eax, ebx
+    shl eax, 2
+    mov eax, [cal_wdays + eax]
+    mov [cal_str], eax
+    push eax
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, CAL_CW
+    sub ecx, eax
+    shr ecx, 1
+    mov eax, ebx
+    imul eax, eax, CAL_STEPX
+    add eax, CAL_X0
+    add ecx, eax
+    mov [cal_tx], ecx
+    mov dword [cal_col], 0x0094A3B8
+    cmp ebx, 0
+    je .acal_wkend
+    cmp ebx, 6
+    jne .acal_wdraw
+.acal_wkend:
+    mov dword [cal_col], 0x00FCA5A5
+.acal_wdraw:
+    draw_text_call font_bold, [ebp+8], [ebp+12], [ebp+16], [cal_tx], 80, [cal_col], [cal_str]
+    inc ebx
+    jmp .acal_wd
+.acal_wd_done:
+    mov eax, [cal_year]
+    mov edx, [cal_month]
+    call cal_dow1
+    mov [cal_first], eax
+    mov eax, [cal_month]
+    dec eax
+    movzx eax, byte [cal_mlen + eax]
+    mov [cal_ndays], eax
+    cmp dword [cal_month], 2
+    jne .acal_leap_done
+    mov eax, [cal_year]
+    call cal_is_leap
+    test eax, eax
+    jz .acal_leap_done
+    mov dword [cal_ndays], 29
+.acal_leap_done:
+    xor ebx, ebx
+.acal_cell:
+    cmp ebx, 42
+    jae .acal_done
+    mov eax, ebx
+    sub eax, [cal_first]
+    inc eax
+    cmp eax, 1
+    jl .acal_cnext
+    cmp eax, [cal_ndays]
+    jg .acal_cnext
+    mov [cal_day], eax
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 7
+    div ecx
+    mov [cal_row], eax
+    mov [cal_coli], edx
+    mov eax, edx
+    imul eax, eax, CAL_STEPX
+    add eax, CAL_X0
+    mov [cal_kx], eax
+    mov eax, [cal_row]
+    imul eax, eax, CAL_STEPY
+    add eax, CAL_Y0
+    mov [cal_ky], eax
+    mov dword [cal_is_today], 0
+    movzx eax, byte [rtc_mon]
+    cmp eax, [cal_month]
+    jne .acal_nottoday
+    mov eax, [cal_day]
+    movzx edx, byte [rtc_dom]
+    cmp eax, edx
+    jne .acal_nottoday
+    movzx eax, word [rtc_year]
+    cmp eax, [cal_year]
+    jne .acal_nottoday
+    mov dword [cal_is_today], 1
+.acal_nottoday:
+    mov dword [cal_kbg], 0x00162038
+    mov dword [cal_col], 0x00E2E8F0
+    mov ecx, [cal_coli]
+    test ecx, ecx
+    jz .acal_wk
+    cmp ecx, 6
+    jne .acal_chk_today
+.acal_wk:
+    mov dword [cal_col], 0x00FCA5A5
+.acal_chk_today:
+    cmp dword [cal_is_today], 0
+    je .acal_fill
+    mov dword [cal_kbg], 0x0038BDF8
+    mov dword [cal_col], 0x000A0F1E
+.acal_fill:
+    fill_rect_call [ebp+8], [ebp+12], [ebp+16], [cal_kx], [cal_ky], CAL_CW, CAL_CH, [cal_kbg]
+    mov eax, [cal_day]
+    call cal_day_fmt
+    push dword cal_buf
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, CAL_CW
+    sub ecx, eax
+    shr ecx, 1
+    add ecx, [cal_kx]
+    mov [cal_tx], ecx
+    mov eax, [cal_ky]
+    add eax, 8
+    mov [cal_ty], eax
+    draw_text_call font_bold, [ebp+8], [ebp+12], [ebp+16], [cal_tx], [cal_ty], [cal_col], cal_buf
+.acal_cnext:
+    inc ebx
+    jmp .acal_cell
+.acal_done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+; app_cal_click
+app_cal_click:
+    push eax
+    push ebx
+    mov eax, [click_ly]
+    cmp eax, 14
+    jb .calc_ret
+    cmp eax, 50
+    jae .calc_ret
+    mov eax, [click_lx]
+    cmp eax, 424
+    jb .calc_ret
+    cmp eax, 508
+    jb .calc_today
+    cmp eax, 518
+    jb .calc_ret
+    cmp eax, 556
+    jb .calc_prev
+    cmp eax, 568
+    jb .calc_ret
+    cmp eax, 606
+    jae .calc_ret
+    inc dword [cal_month]
+    cmp dword [cal_month], 13
+    jl .calc_ret
+    mov dword [cal_month], 1
+    inc dword [cal_year]
+    jmp .calc_ret
+.calc_prev:
+    dec dword [cal_month]
+    cmp dword [cal_month], 1
+    jge .calc_ret
+    mov dword [cal_month], 12
+    dec dword [cal_year]
+    jmp .calc_ret
+.calc_today:
+    call read_rtc
+    movzx eax, word [rtc_year]
+    mov [cal_year], eax
+    movzx eax, byte [rtc_mon]
+    mov [cal_month], eax
+.calc_ret:
+    pop ebx
+    pop eax
+    ret
+
+; app_cal_key: EAX = key code (130 left, 131 right, 128 up, 129 down, t/T)
+app_cal_key:
+    push eax
+    cmp eax, 130
+    je .ck_left
+    cmp eax, 131
+    je .ck_right
+    cmp eax, 128
+    je .ck_up
+    cmp eax, 129
+    je .ck_down
+    cmp eax, 't'
+    je .ck_today
+    cmp eax, 'T'
+    je .ck_today
+    jmp .ck_ret
+.ck_left:
+    dec dword [cal_month]
+    cmp dword [cal_month], 1
+    jge .ck_ret
+    mov dword [cal_month], 12
+    dec dword [cal_year]
+    jmp .ck_ret
+.ck_right:
+    inc dword [cal_month]
+    cmp dword [cal_month], 13
+    jl .ck_ret
+    mov dword [cal_month], 1
+    inc dword [cal_year]
+    jmp .ck_ret
+.ck_up:
+    inc dword [cal_year]
+    jmp .ck_ret
+.ck_down:
+    dec dword [cal_year]
+    jmp .ck_ret
+.ck_today:
+    call read_rtc
+    movzx eax, word [rtc_year]
+    mov [cal_year], eax
+    movzx eax, byte [rtc_mon]
+    mov [cal_month], eax
+.ck_ret:
+    pop eax
+    ret
+
+s_m01 db "January", 0
+s_m02 db "February", 0
+s_m03 db "March", 0
+s_m04 db "April", 0
+s_m05 db "May", 0
+s_m06 db "June", 0
+s_m07 db "July", 0
+s_m08 db "August", 0
+s_m09 db "September", 0
+s_m10 db "October", 0
+s_m11 db "November", 0
+s_m12 db "December", 0
+s_wd0 db "Sun", 0
+s_wd1 db "Mon", 0
+s_wd2 db "Tue", 0
+s_wd3 db "Wed", 0
+s_wd4 db "Thu", 0
+s_wd5 db "Fri", 0
+s_wd6 db "Sat", 0
+s_cal_today db "Today", 0
+s_cal_prev  db "<", 0
+s_cal_next  db ">", 0

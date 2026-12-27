@@ -3,6 +3,7 @@
 ; ---------------------------------------------------------------------
 
 ; void fill_rect(ptr, bw, bh, x, y, w, h, color)
+;   Rows are filled with 16-byte SSE2 stores (4 pixels at a time).
 fill_rect:
     push ebp
     mov ebp, esp
@@ -51,11 +52,29 @@ fill_rect:
     shl edi, 2
     add edi, [ebp+8]
     mov eax, [ebp+36]       ; color
+    movd xmm1, eax
+    pshufd xmm1, xmm1, 0
     ; edx = cols, esi = rows
 .row:
     mov ecx, edx
-    rep stosd
-    ; advance to next row start
+    mov eax, ecx
+    shr eax, 2
+    jz .tail
+.grp:
+    movdqu [edi], xmm1
+    add edi, 16
+    dec eax
+    jnz .grp
+.tail:
+    and ecx, 3
+    jz .nextrow
+    mov eax, [ebp+36]
+.tail_lp:
+    mov [edi], eax
+    add edi, 4
+    dec ecx
+    jnz .tail_lp
+.nextrow:
     mov ecx, [ebp+12]
     sub ecx, edx
     shl ecx, 2
@@ -72,8 +91,9 @@ fill_rect:
 ; ---------------------------------------------------------------------
 ; int draw_text(font, ptr, bw, bh, x, y, color, str)
 ;   returns pen X after the string
-; Antialiased renderer: glyph rows store 4-bit coverage per pixel (high
-; nibble = leftmost), the colour is alpha-blended over the destination.
+; Antialiased renderer: glyph rows store one 8-bit coverage byte per
+; pixel (gamma-sharpened, faint fringe already removed), the colour is
+; alpha-blended over the destination.
 ; Locals:
 ;  -16 font, -20 ptr, -24 bw, -28 bh, -32 penx, -36 peny, -40 color,
 ;  -44 line_height, -48 str, -52 glyph_w, -56 gx, -60 rowsptr,
@@ -137,9 +157,7 @@ draw_text:
     add ecx, [ebp-16]
     mov [ebp-60], ecx
     mov eax, [ebp-52]
-    inc eax
-    shr eax, 1
-    mov [ebp-88], eax       ; row bytes = ceil(w/2)
+    mov [ebp-88], eax       ; row bytes = w (one byte per pixel)
     mov dword [ebp-64], 0   ; r = 0
 .row:
     mov ecx, [ebp-64]
@@ -178,18 +196,9 @@ draw_text:
     jl .nextpx
     cmp eax, [ebp-24]
     jge .nextpx
-    ; coverage nibble
+    ; coverage byte
     mov edx, [ebp-80]
-    mov esi, ecx
-    shr esi, 1
-    movzx eax, byte [edx+esi]
-    test ecx, 1
-    jnz .lo_nib
-    shr eax, 4
-    jmp .have_a
-.lo_nib:
-    and eax, 15
-.have_a:
+    movzx eax, byte [edx+ecx]
     test eax, eax
     jz .nextpx
     ; dest pointer = dstrow + (gx + c) * 4
@@ -198,12 +207,14 @@ draw_text:
     mov edi, [ebp-76]
     lea edi, [edi+ecx*4]
     mov ecx, [ebp-40]       ; fg colour
-    cmp eax, 15
-    jne .blend
+    cmp eax, 250
+    jae .full_ink
+    jmp .blend
+.full_ink:
     mov [edi], ecx          ; fully covered pixel
     jmp .nextpx
 .blend:
-    ; eax = coverage (1..14), ecx = fg, edx = dst pixel
+    ; eax = coverage (1..249), ecx = fg, edx = dst pixel
     mov edx, [edi]
     mov ebx, ecx
     ; --- B ---
@@ -213,8 +224,8 @@ draw_text:
     and esi, 0xFF
     sub ecx, esi
     imul ecx, eax
-    add ecx, 8
-    sar ecx, 4
+    add ecx, 128
+    sar ecx, 8
     add ecx, esi
     mov [ebp-84], ecx
     ; --- G ---
@@ -226,8 +237,8 @@ draw_text:
     and esi, 0xFF
     sub ecx, esi
     imul ecx, eax
-    add ecx, 8
-    sar ecx, 4
+    add ecx, 128
+    sar ecx, 8
     add ecx, esi
     shl ecx, 8
     or [ebp-84], ecx
@@ -240,8 +251,8 @@ draw_text:
     and esi, 0xFF
     sub ecx, esi
     imul ecx, eax
-    add ecx, 8
-    sar ecx, 4
+    add ecx, 128
+    sar ecx, 8
     add ecx, esi
     shl ecx, 16
     or [ebp-84], ecx
@@ -567,6 +578,7 @@ draw_line:
 ; ---------------------------------------------------------------------
 ; void blit_rect(src, dst, src_stride_dw, dst_stride_dw, w_dw, h)
 ;  Opaque w*h dword copy, row by row (src/dst may have different strides).
+;  Uses 16-byte SSE2 moves for the bulk of each row.
 ; ---------------------------------------------------------------------
 blit_rect:
     push ebp
@@ -585,7 +597,28 @@ blit_rect:
     jle .br_done
 .br_row:
     mov ecx, ebx
-    rep movsd              ; copy w dwords; esi/edi advance by w*4
+    shl ecx, 2             ; bytes in row
+    mov eax, ecx
+    shr eax, 4
+    jz .br_tail
+.br_grp:
+    movdqu xmm0, [esi]
+    movdqu [edi], xmm0
+    add esi, 16
+    add edi, 16
+    dec eax
+    jnz .br_grp
+.br_tail:
+    and ecx, 15
+    jz .br_after
+.br_tb:
+    mov al, [esi]
+    mov [edi], al
+    inc esi
+    inc edi
+    dec ecx
+    jnz .br_tb
+.br_after:
     mov eax, [ebp+16]      ; src_stride_dw
     sub eax, ebx
     shl eax, 2
@@ -603,3 +636,4 @@ blit_rect:
     pop ebx
     pop ebp
     ret
+

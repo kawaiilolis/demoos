@@ -10,7 +10,7 @@ os.chdir(HERE)
 WIN = r"C:\Windows\Fonts"
 
 # ---------------------------------------------------------------------
-#  1. Fonts: antialiased (4-bit alpha) bitmap fonts rasterized from system TTFs
+#  1. Fonts: antialiased (8-bit alpha, gamma-sharpened) bitmap fonts
 #  Binary format (all little-endian):
 #    byte 0: line height H
 #    byte 1: ascent (unused)
@@ -21,11 +21,11 @@ WIN = r"C:\Windows\Fonts"
 #      db x_offset (signed, relative to pen)
 #      db advance
 #      db 0
-#    then H rows per non-empty glyph, each row ceil(ink_width/2) bytes:
-#      4-bit coverage per pixel, high nibble = leftmost pixel (0..15).
+#    then H rows per non-empty glyph, each row ink_width bytes:
+#      8-bit coverage per pixel (0..255, gamma-sharpened, faint fringe cut).
 #    draw_text blends the colour over the destination using that coverage.
 # ---------------------------------------------------------------------
-def make_font(path, size, fixed_adv=None, name="", clock=False):
+def make_font(path, size, fixed_adv=None, name="", clock=False, gamma=1.85, cutoff=10):
     font = ImageFont.truetype(path, size)
     ascent, descent = font.getmetrics()
     line_h = ascent + descent
@@ -50,7 +50,7 @@ def make_font(path, size, fixed_adv=None, name="", clock=False):
         img = Image.new('L', (cw, line_h + 8), 0)
         ImageDraw.Draw(img).text((pad, 0), ch, font=font, fill=255)
         # bbox of visibly covered pixels (ignore tiny AA fringe)
-        bb = img.point(lambda p: 255 if p >= 16 else 0).getbbox()
+        bb = img.point(lambda p: 255 if p >= cutoff else 0).getbbox()
         if not bb:
             entries.append((len(data), 0, 0, max(adv, 1)))
             continue
@@ -59,20 +59,18 @@ def make_font(path, size, fixed_adv=None, name="", clock=False):
         if w > 63:
             raise ValueError("glyph too wide: %r width %d" % (ch, w))
         xoff = x0 - pad
-        rowb = (w + 1) // 2
         off = len(data)
         for y in range(line_h):
-            row = bytearray(rowb)
+            row = bytearray(w)
             for c in range(w):
                 p = img.getpixel((x0 + c, y)) if y < img.height else 0
-                a = (p * 15 + 127) // 255
-                if a >= 15:
-                    a = 15
-                if a:
-                    if c & 1:
-                        row[c >> 1] |= a
-                    else:
-                        row[c >> 1] |= a << 4
+                if p:
+                    a = int(round(255.0 * ((p / 255.0) ** gamma)))
+                    if a < cutoff:
+                        a = 0
+                    elif a > 255:
+                        a = 255
+                    row[c] = a
             data += row
         entries.append((off, w, xoff, max(adv, 1)))
     out = bytearray()
@@ -90,21 +88,21 @@ def make_font(path, size, fixed_adv=None, name="", clock=False):
     print("font %-12s: %dx line_h=%d entries=%d size=%d bytes" %
           (name, size, line_h, len(entries), len(out)))
 
-# UI body text: Segoe UI Semibold 16px, 4-bit antialiased.
-make_font(WIN + r"\seguisb.ttf", 16, None, "font_ui.bin")
-make_font(WIN + r"\segoeuib.ttf", 17, None, "font_bold.bin")
+# UI body text: Segoe UI Semibold 17px, 8-bit gamma-sharpened antialiasing.
+make_font(WIN + r"\seguisb.ttf", 17, None, "font_ui.bin")
+make_font(WIN + r"\segoeuib.ttf", 18, None, "font_bold.bin")
 make_font(WIN + r"\consola.ttf", 16, 10, "font_mono.bin")
-make_font(WIN + r"\segoeuib.ttf", 30, None, "font_big.bin")
+make_font(WIN + r"\segoeuib.ttf", 32, None, "font_big.bin")
 # Desktop date line.
-make_font(WIN + r"\seguisb.ttf", 20, None, "font_date.bin")
+make_font(WIN + r"\seguisb.ttf", 21, None, "font_date.bin")
 # Big desktop clock: 112px Bold digits + ':' (same standard 95-entry format).
-make_font(WIN + r"\segoeuib.ttf", 112, None, "font_clock.bin", clock=True)
+make_font(WIN + r"\segoeuib.ttf", 112, None, "font_clock.bin", clock=True, gamma=1.7)
 
 # ---------------------------------------------------------------------
 #  2. Icons (32x32 and 48x48, RGBA stored as little-endian 0xAARRGGBB)
 # ---------------------------------------------------------------------
 ICON_NAMES = ["start", "terminal", "paint", "music", "demos",
-              "settings", "about", "restart", "shutdown"]
+              "settings", "about", "restart", "shutdown", "calc", "cal"]
 ICON_PX = 32                       # design grid
 SS = 4                             # supersampling
 BIGFONT = WIN + r"\segoeuib.ttf"
@@ -225,6 +223,50 @@ def draw_icon(name, size):
         d.line([(P(16, S), P(5.5, S)), (P(16, S), P(15, S))], fill=(255, 255, 255, 255), width=w)
         d.ellipse([P(14.7, S), P(5.2, S), P(17.3, S), P(7.8, S)], fill=(255, 255, 255, 255))
         d.ellipse([P(14.7, S), P(13, S), P(17.3, S), P(15.6, S)], fill=(255, 255, 255, 255))
+    elif name == "calc":
+        img = grad_rounded(S, (52, 68, 114), (24, 32, 62), 7)
+        d = ImageDraw.Draw(img)
+        # display strip
+        d.rounded_rectangle([P(6, S), P(6, S), P(26, S), P(12.5, S)], radius=P(1.6, S),
+                            fill=(226, 232, 240, 255))
+        d.rounded_rectangle([P(17, S), P(8, S), P(24, S), P(10.6, S)], radius=P(0.8, S),
+                            fill=(56, 189, 248, 255))
+        # 3 x 3 keypad, last key accented orange
+        for r in range(3):
+            for c in range(3):
+                x = 6.6 + c * 6.6
+                y = 15.2 + r * 4.9
+                if r == 2 and c == 2:
+                    col = (251, 146, 60, 255)
+                elif c == 2:
+                    col = (125, 211, 252, 255)
+                else:
+                    col = (148, 163, 184, 255)
+                d.rounded_rectangle([P(x, S), P(y, S), P(x + 4.8, S), P(y + 3.4, S)],
+                                    radius=P(0.9, S), fill=col)
+    elif name == "cal":
+        img = grad_rounded(S, (14, 116, 144), (21, 51, 92), 7)
+        d = ImageDraw.Draw(img)
+        # page
+        d.rounded_rectangle([P(6, S), P(7, S), P(26, S), P(27, S)], radius=P(2.2, S),
+                            fill=(248, 250, 252, 255))
+        # red header band (rounded top, square bottom)
+        d.rounded_rectangle([P(6, S), P(7, S), P(26, S), P(13.5, S)], radius=P(2.2, S),
+                            fill=(239, 68, 68, 255))
+        d.rectangle([P(6, S), P(11, S), P(26, S), P(13.5, S)], fill=(239, 68, 68, 255))
+        # binder rings
+        d.rounded_rectangle([P(10.2, S), P(4.5, S), P(12, S), P(8.5, S)], radius=P(0.8, S),
+                            fill=(226, 232, 240, 255))
+        d.rounded_rectangle([P(20, S), P(4.5, S), P(21.8, S), P(8.5, S)], radius=P(0.8, S),
+                            fill=(226, 232, 240, 255))
+        # day grid dots (today highlighted)
+        for r in range(3):
+            for c in range(4):
+                x = 9.2 + c * 4.6
+                y = 16.6 + r * 3.4
+                col = (56, 189, 248, 255) if (r == 0 and c == 1) else (148, 163, 184, 255)
+                d.rounded_rectangle([P(x, S), P(y, S), P(x + 2.4, S), P(y + 2.0, S)],
+                                    radius=P(0.5, S), fill=col)
     else:
         raise ValueError(name)
     return img.resize((size, size), Image.LANCZOS)
