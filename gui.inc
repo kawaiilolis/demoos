@@ -14,6 +14,11 @@ SM_H      equ SM_HDR + 8*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
 SM_X      equ 8
 SM_Y      equ PANEL_Y - SM_H
 
+; right-click context menu geometry
+CTX_W       equ 200
+CTX_ITEM_H  equ 34
+CTX_PAD     equ 6
+
 ; desktop centre clock region (unioned into damage on every 1 Hz update)
 DCLK_X0   equ 400
 DCLK_Y0   equ 470
@@ -43,6 +48,21 @@ hover_icon      dd -1               ; hovered desktop icon (-1 none)
 drag_win        dd -1
 drag_ox         dd 0
 drag_oy         dd 0
+; ---- right-click context menu state ----
+ctx_open        db 0
+ctx_x           dd 0
+ctx_y           dd 0
+ctx_kind        db 0              ; 0 desktop, 1 taskbar btn, 2 window, 3 icon
+ctx_win         dd 0              ; window struct (kind 1/2)
+ctx_icon        dd 0              ; icon index (kind 3)
+ctx_hover       dd -1
+ctx_h           dd 0              ; draw scratch: menu height
+ctx_dx          dd 0
+ctx_dy          dd 0
+ctx_lbl         dd 0
+ctx_iy          dd 0
+ctx_tx          dd 0
+ctx_ty          dd 0
 cascade_n       dd 0
 next_win_id     dd 0               ; stable taskbar ordering
 win_count       dd 0
@@ -75,6 +95,16 @@ desk_n          equ 8
 DI_X equ 40
 DI_Y0 equ 26
 DI_STEP equ 90
+; movable icon positions (initialised by init_desk_pos to the left column)
+desk_x: times desk_n dd 0
+desk_y: times desk_n dd 0
+; icon drag state
+drag_icon     dd -1               ; icon index being dragged (-1 = none)
+drag_iox      dd 0                ; icon x at press (click-vs-drag test)
+drag_ioy      dd 0
+ir_ox         dd 0                ; scratch: old icon x during a drag
+ir_oy         dd 0
+ir_dx         dd 0                ; scratch: |dx| on release
 
 ; start menu items (first 8 are apps, last 2 are actions after a separator)
 sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, 200, 201
@@ -560,6 +590,239 @@ di_sx  dd 0
 di_sy  dd 0
 
 ; ---------------------------------------------------------------------
+;  init_desk_pos: place each desktop icon at its default left-column spot
+; ---------------------------------------------------------------------
+init_desk_pos:
+    push ebx
+    xor ebx, ebx
+.idp_lp:
+    mov dword [desk_x + ebx*4], DI_X
+    mov eax, ebx
+    imul eax, eax, DI_STEP
+    add eax, DI_Y0
+    mov [desk_y + ebx*4], eax
+    inc ebx
+    cmp ebx, desk_n
+    jb .idp_lp
+    pop ebx
+    ret
+
+; ---------------------------------------------------------------------
+;  draw_desktop_icons_rc: draw every desktop icon + label at its current
+;  (movable) position into the clipped render rect.  Compositor layer under
+;  the windows; an icon is skipped when it misses the damaged rect.
+; ---------------------------------------------------------------------
+draw_desktop_icons_rc:
+    push ebx
+    mov eax, [rc_x]
+    add eax, [rc_w]
+    mov [dic_rx1], eax
+    mov eax, [rc_y]
+    add eax, [rc_h]
+    mov [dic_ry1], eax
+    xor ebx, ebx
+.dicr_lp:
+    cmp ebx, desk_n
+    jae .dicr_done
+    mov eax, [desk_x + ebx*4]
+    mov [dic_dx], eax
+    mov eax, [desk_y + ebx*4]
+    mov [dic_dy], eax
+    ; cull: skip when the icon+label box (dx-24,dy-6)..(dx+72,dy+78)
+    ; does not intersect the damage rect [rc_x,rc_y]..[dic_rx1,dic_ry1]
+    mov eax, [dic_dx]
+    add eax, 72
+    cmp eax, [rc_x]
+    jle .dicr_next
+    mov eax, [dic_dx]
+    sub eax, 24
+    cmp eax, [dic_rx1]
+    jge .dicr_next
+    mov eax, [dic_dy]
+    add eax, 78
+    cmp eax, [rc_y]
+    jle .dicr_next
+    mov eax, [dic_dy]
+    sub eax, 6
+    cmp eax, [dic_ry1]
+    jge .dicr_next
+    ; icon sprite
+    movzx eax, byte [desk_icon_ids + ebx]
+    imul eax, eax, 48*48*4
+    add eax, icons48
+    mov [dic_p], eax
+    mov eax, [dic_dx]
+    sub eax, [rc_x]
+    mov [dic_x], eax
+    mov eax, [dic_dy]
+    sub eax, [rc_y]
+    mov [dic_y], eax
+    sprite_blit_call [dic_p], [rc_ptr], [rc_w], [rc_h], [dic_x], [dic_y], 48, 48
+    ; label centred under the icon (soft shadow + face)
+    mov eax, ebx
+    shl eax, 2
+    add eax, desk_labels
+    mov eax, [eax]
+    mov [dic_lbl], eax
+    push dword [dic_lbl]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, 48
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, [dic_dx]
+    sub ecx, [rc_x]
+    mov [dic_x], ecx
+    mov eax, [dic_dy]
+    add eax, 52
+    sub eax, [rc_y]
+    mov [dic_y], eax
+    mov eax, [dic_x]
+    inc eax
+    mov [dic_tx], eax
+    mov eax, [dic_y]
+    inc eax
+    mov [dic_ty], eax
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [dic_tx], [dic_ty], 0x000A0F1E, [dic_lbl]
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [dic_x], [dic_y], 0x00F8FAFC, [dic_lbl]
+.dicr_next:
+    inc ebx
+    jmp .dicr_lp
+.dicr_done:
+    pop ebx
+    ret
+dic_dx  dd 0
+dic_dy  dd 0
+dic_rx1 dd 0
+dic_ry1 dd 0
+dic_p   dd 0
+dic_x   dd 0
+dic_y   dd 0
+dic_tx  dd 0
+dic_ty  dd 0
+dic_lbl dd 0
+
+; ---------------------------------------------------------------------
+;  icon_drag: move the pressed icon to follow the mouse (clamped on screen,
+;  above the panel).  Only damages old+new boxes when it actually moved.
+; ---------------------------------------------------------------------
+icon_drag:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    mov ebx, [drag_icon]
+    mov eax, [desk_x + ebx*4]
+    mov [ir_ox], eax
+    mov eax, [desk_y + ebx*4]
+    mov [ir_oy], eax
+    mov eax, [mouse_x]
+    sub eax, [drag_ox]
+    cmp eax, SCREEN_W - 48
+    jle .idrx
+    mov eax, SCREEN_W - 48
+.idrx:
+    test eax, eax
+    jns .idrx2
+    xor eax, eax
+.idrx2:
+    mov [desk_x + ebx*4], eax
+    mov eax, [mouse_y]
+    sub eax, [drag_oy]
+    cmp eax, PANEL_Y - 72
+    jle .idry
+    mov eax, PANEL_Y - 72
+.idry:
+    test eax, eax
+    jns .idry2
+    xor eax, eax
+.idry2:
+    mov [desk_y + ebx*4], eax
+    ; damage only when the icon moved
+    mov eax, [desk_x + ebx*4]
+    cmp eax, [ir_ox]
+    jne .idr_moved
+    mov eax, [desk_y + ebx*4]
+    cmp eax, [ir_oy]
+    je .idr_done
+.idr_moved:
+    ; old box
+    mov eax, [ir_oy]
+    add eax, 78
+    push eax
+    mov eax, [ir_ox]
+    add eax, 72
+    push eax
+    mov eax, [ir_oy]
+    sub eax, 6
+    push eax
+    mov eax, [ir_ox]
+    sub eax, 24
+    push eax
+    call damage_add
+    add esp, 16
+    ; new box
+    mov eax, [desk_y + ebx*4]
+    add eax, 78
+    push eax
+    mov eax, [desk_x + ebx*4]
+    add eax, 72
+    push eax
+    mov eax, [desk_y + ebx*4]
+    sub eax, 6
+    push eax
+    mov eax, [desk_x + ebx*4]
+    sub eax, 24
+    push eax
+    call damage_add
+    add esp, 16
+.idr_done:
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; ---------------------------------------------------------------------
+;  icon_release: left button up after an icon press.  Moved far enough ->
+;  it was a drag (keep the new spot); otherwise a click -> launch the app.
+; ---------------------------------------------------------------------
+icon_release:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    mov ebx, [drag_icon]
+    mov eax, [desk_x + ebx*4]
+    sub eax, [drag_iox]
+    jns .irx1
+    neg eax
+.irx1:
+    mov [ir_dx], eax
+    mov eax, [desk_y + ebx*4]
+    sub eax, [drag_ioy]
+    jns .iry1
+    neg eax
+.iry1:
+    cmp eax, 5
+    jae .ir_done
+    cmp dword [ir_dx], 5
+    jae .ir_done
+    ; click: launch this icon's app
+    movzx eax, byte [desk_app_ids + ebx]
+    push eax
+    call open_window
+    add esp, 4
+.ir_done:
+    mov dword [drag_icon], -1
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; ---------------------------------------------------------------------
 ;  draw_icon_hover_rc: soft hover card behind the desktop icon under the
 ;  pointer (icon + label redrawn on top).  Drawn into the clipped rect.
 ; ---------------------------------------------------------------------
@@ -571,10 +834,13 @@ draw_icon_hover_rc:
     cmp eax, desk_n
     jae .dih_ret
     mov [dih_i], eax
-    imul eax, eax, DI_STEP
-    add eax, DI_Y0
+    mov ebx, eax
+    mov eax, [desk_x + ebx*4]
+    mov [dih_ix], eax
+    mov eax, [desk_y + ebx*4]
     mov [dih_iy], eax
-    mov eax, 22
+    mov eax, [dih_ix]
+    sub eax, 18
     sub eax, [rc_x]
     mov [dih_x], eax
     mov eax, [dih_iy]
@@ -589,7 +855,7 @@ draw_icon_hover_rc:
     imul eax, eax, 48*48*4
     add eax, icons48
     mov [dih_p], eax
-    mov eax, DI_X
+    mov eax, [dih_ix]
     sub eax, [rc_x]
     mov [dih_x], eax
     mov eax, [dih_iy]
@@ -610,7 +876,7 @@ draw_icon_hover_rc:
     mov ecx, 48
     sub ecx, eax
     sar ecx, 1
-    add ecx, DI_X
+    add ecx, [dih_ix]
     sub ecx, [rc_x]
     mov [dih_x], ecx
     mov eax, [dih_iy]
@@ -629,6 +895,7 @@ draw_icon_hover_rc:
     pop ebx
     ret
 dih_i dd 0
+dih_ix dd 0
 dih_iy dd 0
 dih_x dd 0
 dih_y dd 0
@@ -643,16 +910,21 @@ hover_damage_box:
     push ebx
     push ecx
     push edx
-    mov eax, ebx
-    imul eax, eax, DI_STEP
-    add eax, DI_Y0
-    mov ebx, eax
-    lea eax, [ebx + 79]
-    push eax                 ; y1
-    push dword 106           ; x1
-    lea eax, [ebx - 5]
-    push eax                 ; y0
-    push dword 22            ; x0
+    ; ebx = icon index; hover box (ix-18, iy-5)..(ix+66, iy+79)
+    mov eax, [desk_x + ebx*4]
+    sub eax, 18
+    mov [hdb_x0], eax
+    add eax, 84
+    mov [hdb_x1], eax
+    mov eax, [desk_y + ebx*4]
+    sub eax, 5
+    mov [hdb_y0], eax
+    add eax, 84
+    mov [hdb_y1], eax
+    push dword [hdb_y1]
+    push dword [hdb_x1]
+    push dword [hdb_y0]
+    push dword [hdb_x0]
     call damage_add
     add esp, 16
     pop edx
@@ -660,6 +932,10 @@ hover_damage_box:
     pop ebx
     pop eax
     ret
+hdb_x0 dd 0
+hdb_x1 dd 0
+hdb_y0 dd 0
+hdb_y1 dd 0
 
 ; ---------------------------------------------------------------------
 ;  app_title_ptr: EAX = app_id -> EAX = title string ptr
@@ -1685,6 +1961,447 @@ sm_tx  dd 0
 sm_ty  dd 0
 sm_iy  dd 0
 
+; =====================================================================
+;  Right-click context menu
+; =====================================================================
+
+; damage_ctx: mark the context-menu rect damaged (uses current ctx state)
+damage_ctx:
+    call ctx_menu_h              ; EAX = menu height
+    mov ecx, eax
+    mov eax, [ctx_y]
+    add eax, ecx
+    push eax                     ; y1
+    mov eax, [ctx_x]
+    add eax, CTX_W
+    push eax                     ; x1
+    push dword [ctx_y]           ; y0
+    push dword [ctx_x]           ; x0
+    call damage_add
+    add esp, 16
+    ret
+
+; ctx_nitems: EAX = number of items for the current ctx_kind
+ctx_nitems:
+    movzx eax, byte [ctx_kind]
+    test eax, eax
+    jz .cn_two                   ; kind 0 desktop -> 2
+    cmp eax, 1
+    je .cn_three                 ; kind 1 taskbar -> 3
+    cmp eax, 2
+    je .cn_two                   ; kind 2 window  -> 2
+    mov eax, 1                   ; kind 3 icon    -> 1
+    ret
+.cn_two:
+    mov eax, 2
+    ret
+.cn_three:
+    mov eax, 3
+    ret
+
+; ctx_menu_h: EAX = menu pixel height
+ctx_menu_h:
+    call ctx_nitems
+    imul eax, eax, CTX_ITEM_H
+    add eax, CTX_PAD*2
+    ret
+
+; ctx_item_label: EAX = string pointer for item EBX (reads ctx_kind/ctx_win)
+ctx_item_label:
+    cmp byte [ctx_kind], 0
+    je .cil_desktop
+    cmp byte [ctx_kind], 1
+    je .cil_taskbar
+    cmp byte [ctx_kind], 2
+    je .cil_window
+    mov eax, s_ctx_open          ; kind 3 icon
+    ret
+.cil_desktop:
+    test ebx, ebx
+    jnz .cil_d1
+    mov eax, s_ctx_minall
+    ret
+.cil_d1:
+    mov eax, s_ctx_settings
+    ret
+.cil_taskbar:
+    test ebx, ebx
+    jnz .cil_tb1
+    mov eax, [ctx_win]
+    cmp byte [eax + W_MIN], 0
+    je .cil_focus
+    mov eax, s_ctx_restore
+    ret
+.cil_focus:
+    mov eax, s_ctx_focus
+    ret
+.cil_tb1:
+    cmp ebx, 1
+    je .cil_min
+    mov eax, s_ctx_close
+    ret
+.cil_min:
+    mov eax, s_ctx_minimize
+    ret
+.cil_window:
+    test ebx, ebx
+    jnz .cil_wc
+    mov eax, s_ctx_minimize
+    ret
+.cil_wc:
+    mov eax, s_ctx_close
+    ret
+
+; ctx_close: dismiss the menu (damages its rect so the backdrop returns)
+ctx_close:
+    cmp byte [ctx_open], 0
+    je .cc_ret
+    call damage_ctx
+    mov byte [ctx_open], 0
+    mov dword [ctx_hover], -1
+.cc_ret:
+    ret
+
+; ctx_minimize_all: minimise every open, non-minimised window
+ctx_minimize_all:
+    push ebx
+    push ecx
+    push edx
+    push edi
+    xor ebx, ebx
+.cma_lp:
+    cmp ebx, MAX_WIN
+    jae .cma_done
+    mov edi, ebx
+    imul edi, edi, W_SIZE
+    add edi, win_table
+    cmp byte [edi + W_OPEN], 0
+    je .cma_next
+    cmp byte [edi + W_MIN], 0
+    jne .cma_next
+    call damage_win
+    mov byte [edi + W_MIN], 1
+    mov byte [edi + W_ACTIVE], 0
+.cma_next:
+    inc ebx
+    jmp .cma_lp
+.cma_done:
+    call damage_taskbar
+    pop edi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; ctx_execute: EAX = item index -> run the action for the current target
+ctx_execute:
+    push ebx
+    push ecx
+    push edx
+    push edi
+    cmp byte [ctx_kind], 0
+    je .ce_desktop
+    cmp byte [ctx_kind], 1
+    je .ce_taskbar
+    cmp byte [ctx_kind], 2
+    je .ce_window
+    ; ---- kind 3: open the icon's app ----
+    movzx ebx, byte [ctx_icon]
+    movzx eax, byte [desk_app_ids + ebx]
+    push eax
+    call open_window
+    add esp, 4
+    jmp .ce_done
+.ce_desktop:
+    test eax, eax
+    jnz .ce_dset
+    call ctx_minimize_all
+    jmp .ce_done
+.ce_dset:
+    push dword APP_SETTINGS
+    call open_window
+    add esp, 4
+    jmp .ce_done
+.ce_taskbar:
+    mov edi, [ctx_win]
+    test eax, eax
+    jnz .ce_tb1
+    cmp byte [edi + W_MIN], 0
+    je .ce_tbfocus
+    ; restore a minimised window
+    call damage_win
+    mov byte [edi + W_MIN], 0
+    call focus_window
+    mov byte [edi + W_ACTIVE], 1
+    call damage_win
+    jmp .ce_done
+.ce_tbfocus:
+    call focus_window
+    jmp .ce_done
+.ce_tb1:
+    cmp eax, 1
+    je .ce_tbmin
+    call close_window            ; item 2: close
+    jmp .ce_done
+.ce_tbmin:
+    call damage_win
+    mov byte [edi + W_MIN], 1
+    mov byte [edi + W_ACTIVE], 0
+    call activate_top
+    call damage_taskbar
+    jmp .ce_done
+.ce_window:
+    mov edi, [ctx_win]
+    test eax, eax
+    jnz .ce_wclose
+    call damage_win
+    mov byte [edi + W_MIN], 1
+    mov byte [edi + W_ACTIVE], 0
+    call activate_top
+    call damage_taskbar
+    jmp .ce_done
+.ce_wclose:
+    call close_window
+    jmp .ce_done
+.ce_done:
+    pop edi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; ctx_hit: left click while the menu is open -> execute item or dismiss
+ctx_hit:
+    mov eax, [mouse_x]
+    sub eax, [ctx_x]
+    jl .ch_close
+    cmp eax, CTX_W
+    jge .ch_close
+    mov eax, [mouse_y]
+    sub eax, [ctx_y]
+    jl .ch_close
+    mov ecx, eax                 ; ECX = local y
+    call ctx_menu_h
+    cmp ecx, eax
+    jge .ch_close                ; below the last item
+    sub ecx, CTX_PAD
+    jl .ch_close                 ; above the first item
+    mov eax, ecx
+    xor edx, edx
+    mov ebx, CTX_ITEM_H
+    div ebx                      ; EAX = item index
+    mov ecx, eax
+    call ctx_nitems
+    cmp ecx, eax
+    jae .ch_close
+    mov eax, ecx
+    call ctx_execute
+.ch_close:
+    call ctx_close
+    ret
+
+; ctx_show: right click -> pick the target, position and open the menu
+ctx_show:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    cmp byte [ctx_open], 0
+    je .cs_noold
+    call damage_ctx              ; clear the old menu first
+.cs_noold:
+    mov byte [ctx_kind], 0
+    mov dword [ctx_win], 0
+    mov dword [ctx_icon], 0
+    mov eax, [mouse_y]
+    cmp eax, PANEL_Y+2
+    jae .cs_panel                ; click is in the panel strip
+    ; ---- windows, front (high slot) to back ----
+    mov ebx, MAX_WIN
+.cs_wl:
+    dec ebx
+    jl .cs_icons
+    mov edi, ebx
+    imul edi, edi, W_SIZE
+    add edi, win_table
+    cmp byte [edi + W_OPEN], 0
+    je .cs_wl
+    cmp byte [edi + W_MIN], 0
+    jne .cs_wl
+    mov eax, [mouse_x]
+    sub eax, [edi + W_X]
+    jl .cs_wl
+    cmp eax, [edi + W_W]
+    jge .cs_wl
+    mov eax, [mouse_y]
+    sub eax, [edi + W_Y]
+    jl .cs_wl
+    cmp eax, [edi + W_H]
+    jge .cs_wl
+    mov byte [ctx_kind], 2
+    mov [ctx_win], edi
+    jmp .cs_position
+    ; ---- desktop icons ----
+.cs_icons:
+    xor ebx, ebx
+.cs_il:
+    cmp ebx, desk_n
+    jae .cs_kind0
+    mov eax, [mouse_x]
+    sub eax, [desk_x + ebx*4]
+    jl .cs_inext
+    cmp eax, 48
+    jge .cs_inext
+    mov eax, [mouse_y]
+    sub eax, [desk_y + ebx*4]
+    jl .cs_inext
+    cmp eax, 48
+    jge .cs_inext
+    mov byte [ctx_kind], 3
+    mov [ctx_icon], ebx
+    jmp .cs_position
+.cs_inext:
+    inc ebx
+    jmp .cs_il
+    ; ---- panel: taskbar buttons, else desktop ----
+.cs_panel:
+    xor ebx, ebx
+.cs_tb:
+    mov eax, ebx
+    call tb_nth
+    cmp eax, -1
+    je .cs_kind0                 ; no button here -> desktop menu
+    mov ecx, eax                 ; ECX = window slot
+    mov edx, ebx
+    imul edx, edx, taskbar_step
+    add edx, taskbar_x0
+    mov eax, [mouse_x]
+    sub eax, edx
+    jl .cs_tbnext
+    cmp eax, taskbar_w
+    jge .cs_tbnext
+    mov eax, [mouse_y]
+    sub eax, taskbar_y
+    jl .cs_tbnext
+    cmp eax, taskbar_h
+    jge .cs_tbnext
+    mov edi, ecx
+    imul edi, edi, W_SIZE
+    add edi, win_table
+    mov byte [ctx_kind], 1
+    mov [ctx_win], edi
+    jmp .cs_position
+.cs_tbnext:
+    inc ebx
+    jmp .cs_tb
+.cs_kind0:
+    mov byte [ctx_kind], 0
+.cs_position:
+    ; clamp X into the screen
+    mov eax, [mouse_x]
+    cmp eax, SCREEN_W - CTX_W
+    jle .cs_cx1
+    mov eax, SCREEN_W - CTX_W
+.cs_cx1:
+    test eax, eax
+    jns .cs_cx2
+    xor eax, eax
+.cs_cx2:
+    mov [ctx_x], eax
+    ; menu height, clamp Y so the whole menu stays on screen
+    call ctx_menu_h
+    mov [ctx_h], eax
+    mov eax, SCREEN_H
+    sub eax, [ctx_h]          ; EAX = largest valid menu-top Y
+    mov ecx, [mouse_y]
+    cmp ecx, eax
+    jle .cs_cy1
+    mov ecx, eax
+.cs_cy1:
+    test ecx, ecx
+    jns .cs_cy2
+    xor ecx, ecx
+.cs_cy2:
+    mov [ctx_y], ecx
+    mov byte [ctx_open], 1
+    mov dword [ctx_hover], -1
+    call damage_ctx
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; draw_ctx_menu_rc: paint the context menu into the clipped render rect
+draw_ctx_menu_rc:
+    push ebx
+    push esi
+    call ctx_menu_h
+    mov [ctx_h], eax
+    mov eax, [ctx_x]
+    sub eax, [rc_x]
+    mov [ctx_dx], eax
+    mov eax, [ctx_y]
+    sub eax, [rc_y]
+    mov [ctx_dy], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_dx], [ctx_dy], CTX_W, [ctx_h], 0x00131C33
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_dx], [ctx_dy], CTX_W, 2, 0x0038BDF8
+    ; 1 px outline (left / right / bottom)
+    mov eax, [ctx_dx]
+    add eax, CTX_W - 1
+    mov [ctx_tx], eax
+    mov eax, [ctx_h]
+    dec eax
+    add eax, [ctx_dy]
+    mov [ctx_ty], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_dx], [ctx_dy], 1, [ctx_h], 0x002E3D5A
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_tx], [ctx_dy], 1, [ctx_h], 0x002E3D5A
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_dx], [ctx_ty], CTX_W, 1, 0x002E3D5A
+    xor ebx, ebx
+.dcm_lp:
+    call ctx_nitems
+    cmp ebx, eax
+    jae .dcm_done
+    call ctx_item_label
+    mov [ctx_lbl], eax
+    ; item absolute top y
+    mov eax, ebx
+    imul eax, eax, CTX_ITEM_H
+    add eax, CTX_PAD
+    add eax, [ctx_y]
+    mov [ctx_iy], eax
+    ; hover highlight
+    cmp ebx, [ctx_hover]
+    jne .dcm_nohover
+    mov eax, [ctx_dx]
+    add eax, 4
+    mov [ctx_tx], eax
+    mov eax, [ctx_iy]
+    sub eax, [rc_y]
+    add eax, 1
+    mov [ctx_ty], eax
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_tx], [ctx_ty], CTX_W - 8, CTX_ITEM_H - 2, 0x00223558
+    fill_rect_call [rc_ptr], [rc_w], [rc_h], [ctx_tx], [ctx_ty], 3, CTX_ITEM_H - 2, 0x0038BDF8
+.dcm_nohover:
+    mov eax, [ctx_dx]
+    add eax, 14
+    mov [ctx_tx], eax
+    mov eax, [ctx_iy]
+    sub eax, [rc_y]
+    add eax, 8
+    mov [ctx_ty], eax
+    draw_text_call font_ui, [rc_ptr], [rc_w], [rc_h], [ctx_tx], [ctx_ty], 0x00E8EDF5, [ctx_lbl]
+    inc ebx
+    jmp .dcm_lp
+.dcm_done:
+    pop esi
+    pop ebx
+    ret
+
 ; ---------------------------------------------------------------------
 ;  handle_keys: drain the IRQ1 keyboard queue and route each key to the
 ;  active window (Terminal / Settings).  Cursor is already hidden.
@@ -1802,12 +2519,33 @@ handle_keys:
 ;  handle_input: drag + clicks
 ; ---------------------------------------------------------------------
 handle_input:
+    ; --- Windows key -> toggle the start menu ---
+    cmp byte [win_key_pressed], 0
+    je .hi_noWin
+    mov byte [win_key_pressed], 0
+    cmp byte [ctx_open], 0
+    je .hi_win_noc
+    call ctx_close
+.hi_win_noc:
+    xor byte [start_menu_open], 1
+    mov dword [sm_hover], -1
+    call damage_menu
+    call damage_taskbar
+.hi_noWin:
     ; --- drag ---
     cmp byte [mouse_lbtn], 0
     jne .hi_drag
     mov dword [drag_win], -1
+    cmp dword [drag_icon], -1
+    je .hi_click
+    call icon_release
     jmp .hi_click
 .hi_drag:
+    cmp dword [drag_icon], -1
+    je .hi_win_drag
+    call icon_drag
+    jmp .hi_click
+.hi_win_drag:
     cmp dword [drag_win], -1
     jl .hi_click
     mov edi, [drag_win]
@@ -1849,7 +2587,13 @@ handle_input:
 
 .hi_click:
     cmp byte [mouse_lpress], 0
-    je .hi_done
+    je .hi_rclick
+    ; --- context menu open? left click acts on it ---
+    cmp byte [ctx_open], 0
+    je .hi_l_noctx
+    call ctx_hit
+    jmp .hi_done
+.hi_l_noctx:
     ; --- start menu open? ---
     cmp byte [start_menu_open], 0
     je .hi_menu_closed
@@ -2069,29 +2813,46 @@ handle_input:
 .hi_ic:
     cmp ebx, desk_n
     jae .hi_done
-    ; icon box: x DI_X..DI_X+48, y (DI_Y0+i*DI_STEP)..+48
+    ; icon box at its current (movable) position
     mov eax, [mouse_x]
-    sub eax, DI_X
+    sub eax, [desk_x + ebx*4]
     jl .hi_ic_next
     cmp eax, 48
     jge .hi_ic_next
-    mov ecx, ebx
-    imul ecx, ecx, DI_STEP
-    add ecx, DI_Y0
     mov eax, [mouse_y]
-    sub eax, ecx
+    sub eax, [desk_y + ebx*4]
     jl .hi_ic_next
     cmp eax, 48
     jge .hi_ic_next
-    ; launch this icon's app
-    movzx eax, byte [desk_app_ids + ebx]
-    push eax
-    call open_window
-    add esp, 4
+    ; press on icon: begin a potential drag (launch happens on release)
+    mov [drag_icon], ebx
+    mov eax, [mouse_x]
+    sub eax, [desk_x + ebx*4]
+    mov [drag_ox], eax
+    mov eax, [mouse_y]
+    sub eax, [desk_y + ebx*4]
+    mov [drag_oy], eax
+    mov eax, [desk_x + ebx*4]
+    mov [drag_iox], eax
+    mov eax, [desk_y + ebx*4]
+    mov [drag_ioy], eax
     jmp .hi_done
 .hi_ic_next:
     inc ebx
     jmp .hi_ic
+.hi_rclick:
+    cmp byte [mouse_rpress], 0
+    je .hi_done
+    ; right click: dismiss the start menu, then pop the context menu
+    cmp byte [start_menu_open], 0
+    je .hi_r_nosm
+    mov byte [start_menu_open], 0
+    mov dword [sm_hover], -1
+    call damage_menu
+    call damage_taskbar
+.hi_r_nosm:
+    call ctx_show
+    jmp .hi_done
 .hi_done:
     ret
 
@@ -2727,6 +3488,8 @@ update_hover:
     mov esi, -1
     cmp byte [start_menu_open], 0
     jne .uh_ic_apply
+    cmp byte [ctx_open], 0
+    jne .uh_ic_apply
     cmp dword [mouse_y], PANEL_Y
     jge .uh_ic_apply
     xor ebx, ebx
@@ -2754,22 +3517,25 @@ update_hover:
     inc ebx
     jmp .uh_winlp
 .uh_ic_scan:
+    cmp dword [drag_icon], -1
+    jge .uh_ic_apply          ; while dragging an icon: no hover card
     xor ebx, ebx
 .uh_ic_lp:
     cmp ebx, desk_n
     jae .uh_ic_apply
-    mov eax, ebx
-    imul eax, eax, DI_STEP
-    add eax, DI_Y0 - 5
-    mov ecx, [mouse_y]
+    mov eax, [desk_x + ebx*4]
+    sub eax, 18
+    mov ecx, [mouse_x]
     sub ecx, eax
     jl .uh_ic_next
     cmp ecx, 84
     jge .uh_ic_next
-    mov eax, [mouse_x]
-    sub eax, 22
+    mov eax, [desk_y + ebx*4]
+    sub eax, 5
+    mov ecx, [mouse_y]
+    sub ecx, eax
     jl .uh_ic_next
-    cmp eax, 84
+    cmp ecx, 84
     jge .uh_ic_next
     mov esi, ebx
     jmp .uh_ic_apply
@@ -2778,7 +3544,7 @@ update_hover:
     jmp .uh_ic_lp
 .uh_ic_apply:
     cmp esi, [hover_icon]
-    je .uh_done
+    je .uh_ctx
     mov ebx, [hover_icon]
     cmp ebx, 0
     jl .uh_newbox
@@ -2787,8 +3553,36 @@ update_hover:
     mov [hover_icon], esi
     mov ebx, esi
     cmp ebx, 0
-    jl .uh_done
+    jl .uh_ctx
     call hover_damage_box
+.uh_ctx:
+    ; ---- context menu hover row ----
+    mov esi, -1
+    cmp byte [ctx_open], 0
+    je .uh_ctx_apply
+    mov eax, [mouse_x]
+    sub eax, [ctx_x]
+    jl .uh_ctx_apply
+    cmp eax, CTX_W
+    jge .uh_ctx_apply
+    mov eax, [mouse_y]
+    sub eax, [ctx_y]
+    jl .uh_ctx_apply
+    sub eax, CTX_PAD
+    jl .uh_ctx_apply
+    xor edx, edx
+    mov ecx, CTX_ITEM_H
+    div ecx                      ; EAX = item index
+    mov ebx, eax
+    call ctx_nitems
+    cmp ebx, eax
+    jae .uh_ctx_apply
+    mov esi, ebx
+.uh_ctx_apply:
+    cmp esi, [ctx_hover]
+    je .uh_done
+    mov [ctx_hover], esi
+    call damage_ctx
 .uh_done:
     pop edi
     pop esi
@@ -2835,6 +3629,8 @@ compose_damage:
     push eax
     call blit_rect
     add esp, 24
+    ; 1a) desktop icons (movable, drawn dynamically)
+    call draw_desktop_icons_rc
     ; 1b) desktop centre clock (under windows, clipped, from cache)
     call draw_dclk_cached
     ; 1c) desktop icon hover card (under windows)
@@ -2848,6 +3644,11 @@ compose_damage:
 .cd_nomenu:
     ; 3b) taskbar (start button + open-app buttons)
     call draw_taskbar_rc
+    ; 3c) context menu (topmost popup)
+    cmp byte [ctx_open], 0
+    je .cd_noctx
+    call draw_ctx_menu_rc
+.cd_noctx:
     ; 4) clock text, only if the rect intersects the clock area
     mov eax, [rc_x]
     cmp eax, CLK_X0 + CLK_W
@@ -2947,6 +3748,8 @@ blit_win_content:
 ;                 compositor layers it properly (covered / partial windows).
 ; ---------------------------------------------------------------------
 anim_top_ok:
+    cmp byte [ctx_open], 0
+    jne .ato_no
     cmp byte [start_menu_open], 0
     je .ato_wins
     mov eax, [edi + W_X]
@@ -3200,7 +4003,7 @@ paint_wake:
 ; ---------------------------------------------------------------------
 init_gui:
     call gen_wallpaper           ; sky + floor -> BG_BASE
-    call draw_desktop_icons      ; icons + labels -> BG_BASE
+    call init_desk_pos           ; icon positions (icons drawn dynamically now)
     call draw_panel_bg           ; panel bar + start icon -> BG_BASE
     call read_rtc
     call format_clock
@@ -3292,3 +4095,10 @@ s_ttl_settings: db "Settings", 0
 s_ttl_about:    db "About DemoOS", 0
 s_sm_title:     db "DemoOS", 0
 s_sm_sub:       db "v2.1  Desktop", 0
+s_ctx_focus:    db "Focus", 0
+s_ctx_restore:  db "Restore", 0
+s_ctx_minimize: db "Minimize", 0
+s_ctx_close:    db "Close", 0
+s_ctx_open:     db "Open", 0
+s_ctx_minall:   db "Minimize All", 0
+s_ctx_settings: db "Settings", 0

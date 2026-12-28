@@ -246,6 +246,8 @@ kbd_rshift  db 0
 kbd_lctrl   db 0
 kbd_lalt    db 0
 kbd_caps    db 0
+kbd_e0          db 0          ; E0 prefix seen: next byte is an extended make/break
+win_key_pressed db 0          ; one-shot flag: Windows key pressed (consumed by main loop)
 ; keyboard ring queue filled by IRQ1. Each word:
 ;   bits 0..7 scancode | bit8 shift | bit9 caps | bit10 ctrl
 KBD_Q_SIZE  equ 64

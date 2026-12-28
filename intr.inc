@@ -139,7 +139,27 @@ kbd_handler:
     inc dword [dbg_kbd]
     mov [dbg_lastsc], al
     movzx eax, al
+    ; --- E0 prefix (extended keys: arrows, Windows, ...) ---
+    cmp al, 0xE0
+    jne .ke_notE0
+    mov byte [kbd_e0], 1
+    jmp .keoi
+.ke_notE0:
+    cmp byte [kbd_e0], 0
+    je .ks_mod                ; ordinary byte -> normal modifier/enqueue path
+    mov byte [kbd_e0], 0      ; consume the prefix
+    test eax, 0x80
+    jnz .keoi                 ; extended break code -> ignore
+    cmp al, 0x5B              ; left Windows  (make E0 5B)
+    je .ke_win
+    cmp al, 0x5C              ; right Windows (make E0 5C)
+    je .ke_win
+    jmp .ks_mod               ; other extended key (arrows etc.) -> enqueue as before
+.ke_win:
+    mov byte [win_key_pressed], 1
+    jmp .keoi
     ; --- modifiers (set-1 scancodes) ---
+.ks_mod:
     cmp eax, 0x2A             ; LShift make
     jne .ks1
     mov byte [kbd_lshift], 1
