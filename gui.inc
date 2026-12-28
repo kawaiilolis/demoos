@@ -2456,6 +2456,14 @@ handle_keys:
     call app_term
     add esp, 12
     call blit_win_content
+    cmp byte [term_open_app], 0
+    je .hk_loop
+    movzx eax, byte [term_open_app]
+    dec eax
+    mov byte [term_open_app], 0
+    push eax
+    call open_window
+    add esp, 4
     jmp .hk_loop
 .hk_reboot:
     mov byte [term_do_reboot], 0

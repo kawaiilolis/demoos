@@ -1922,6 +1922,7 @@ TERM_Y      equ 10
 
 term_ready     db 0
 term_do_reboot db 0
+term_open_app   db 0              ; deferred app launch: app_id+1 (0 = none), opened by handle_keys after the key pass
 term_row       dw 0
 term_col       dw 0
 term_inlen     db 0
@@ -1952,6 +1953,13 @@ s_cmd_ls:     db "ls", 0
 s_cmd_whoami: db "whoami", 0
 s_cmd_uptime: db "uptime", 0
 s_cmd_reboot: db "reboot", 0
+s_cmd_paint:  db "paint", 0
+s_cmd_music:  db "music", 0
+s_cmd_demos:  db "demos", 0
+s_cmd_calc:   db "calc", 0
+s_cmd_cal:    db "cal", 0
+s_cmd_sett:   db "settings", 0
+s_cmd_about:  db "about", 0
 
 s_tm_help:
     db "Available commands:", 10
@@ -1964,7 +1972,9 @@ s_tm_help:
     db "  ls         list installed apps", 10
     db "  whoami     show the current user", 10
     db "  uptime     show seconds since boot", 10
-    db "  reboot     restart the desktop", 0
+    db "  reboot     restart the desktop", 10
+    db "Open an app by name: paint, music,", 10
+    db "demos, calc, cal, settings, about", 0
 s_tm_unk:   db "Unknown command: ", 0
 s_tm_unk2:  db "Type 'help' for the list of commands.", 0
 s_tm_ver1:  db "DemoOS 2.1 - 32-bit x86, NASM", 0
@@ -2204,6 +2214,13 @@ term_exec:
     TEXACT .tx_whoami, s_cmd_whoami, 7
     TEXACT .tx_uptime, s_cmd_uptime, 7
     TEXACT .tx_reboot, s_cmd_reboot, 7
+    TEXACT .tx_paint, s_cmd_paint, 6
+    TEXACT .tx_music, s_cmd_music, 6
+    TEXACT .tx_demos, s_cmd_demos, 6
+    TEXACT .tx_calc, s_cmd_calc, 5
+    TEXACT .tx_cal, s_cmd_cal, 4
+    TEXACT .tx_sett, s_cmd_sett, 9
+    TEXACT .tx_about, s_cmd_about, 6
     ; unknown command
     mov esi, s_tm_unk
     call term_puts
@@ -2279,6 +2296,28 @@ term_exec:
     mov esi, s_tm_reboot
     call term_line
     mov byte [term_do_reboot], 1
+    jmp .tx_done
+.tx_paint:
+    mov byte [term_open_app], APP_PAINT + 1
+    jmp .tx_done
+.tx_music:
+    mov byte [term_open_app], APP_MUSIC + 1
+    jmp .tx_done
+.tx_demos:
+    mov byte [term_open_app], APP_DEMOS + 1
+    jmp .tx_done
+.tx_calc:
+    mov byte [term_open_app], APP_CALC + 1
+    jmp .tx_done
+.tx_cal:
+    mov byte [term_open_app], APP_CAL + 1
+    jmp .tx_done
+.tx_sett:
+    mov byte [term_open_app], APP_SETTINGS + 1
+    jmp .tx_done
+.tx_about:
+    mov byte [term_open_app], APP_ABOUT + 1
+    jmp .tx_done
 .tx_done:
     pop edi
     pop esi
