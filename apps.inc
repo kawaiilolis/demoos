@@ -175,7 +175,16 @@ snk_reset:
     mov byte [snk_init], 1
     ret
 
+; snk_newfood: pick a random cell that is not occupied by the snake
+; (rejection sampling; the 40x25 grid always has a free cell since len <= 255)
 snk_newfood:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+.nf_try:
     mov eax, [snk_rng]
     imul eax, eax, 1103515245
     add eax, 12345
@@ -191,6 +200,34 @@ snk_newfood:
     mov ecx, SNAKE_GH
     div ecx
     mov [snk_fy], dl
+    ; candidate cell in EAX
+    movzx eax, byte [snk_fx]
+    movzx edx, byte [snk_fy]
+    shl edx, 8
+    or eax, edx
+    ; scan the body ring (head backwards, len entries)
+    mov esi, snk_body
+    movzx ecx, byte [snk_head]
+    movzx ebx, byte [snk_len]
+.nf_chk:
+    test ebx, ebx
+    jz .nf_ok
+    movzx edx, word [esi + ecx*2]
+    cmp edx, eax
+    je .nf_try
+    dec ecx
+    jns .nf_chkx
+    mov ecx, 255
+.nf_chkx:
+    dec ebx
+    jmp .nf_chk
+.nf_ok:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
     ret
 
 ; snk_step: advance one cell every SNAKE_SPEED ticks; sets snk_moved.
@@ -223,9 +260,18 @@ snk_step:
     jae .ss_over
     shl edx, 8
     or  edx, ecx                          ; edx = new cell
-    ; self collision against every segment
+    ; classic rule: the current tail cell vacates this step, so moving into
+    ; it is legal (the food never spawns on the body, so it is not food)
     movzx ecx, byte [snk_head]
     movzx ebx, byte [snk_len]
+    mov eax, ecx
+    sub eax, ebx
+    inc eax
+    and eax, 255
+    movzx eax, word [esi + eax*2]         ; tail cell
+    cmp eax, edx
+    je .ss_move
+    ; self collision against every segment
 .ss_col:
     test ebx, ebx
     jz .ss_nocol
@@ -444,8 +490,14 @@ app_snake:
     mov dword [snk_ct_y], 150
     mov dword [snk_ct_col], 0x00FF6B6B
     call snk_center_text
+    ; final score (the board wipe above also removed the top-left label)
+    call snk_fmt_score
+    mov dword [snk_ct_str], snk_sbuf
+    mov dword [snk_ct_y], 184
+    mov dword [snk_ct_col], 0x009FB4D6
+    call snk_center_text
     mov dword [snk_ct_str], s_snk_restart
-    mov dword [snk_ct_y], 205
+    mov dword [snk_ct_y], 234
     mov dword [snk_ct_col], 0x009FB4D6
     call snk_center_text
     jmp .as_done
@@ -455,8 +507,8 @@ app_snake:
     jmp .as_done
 .as_intro:
     mov dword [snk_ct_str], s_snk_intro
-    mov dword [snk_ct_y], 180
-    mov dword [snk_ct_col], 0x009FB4D6
+    mov dword [snk_ct_y], 260      ; below the starting row (y=192..208) so the
+    mov dword [snk_ct_col], 0x009FB4D6  ; prompt never paints over the snake
     call snk_center_text
 .as_done:
     pop edi
@@ -482,7 +534,12 @@ app_snake_key:
     cmp eax, 131
     je .ask_right
     ret
-.ask_up:                           ; reject reversal when moving down
+.ask_up:                           ; reject if opposite to the buffered dir OR
+    cmp byte [snk_nx], 0               ; to the committed dir (so UP then DOWN inside
+    jne .ask_upc                       ; one step is refused, and so is a buffered
+    cmp byte [snk_ny], 1               ; turn that would reverse the committed one)
+    je .ask_ret
+.ask_upc:
     cmp byte [snk_dx], 0
     jne .ask_upok
     cmp byte [snk_dy], 1
@@ -492,7 +549,12 @@ app_snake_key:
     mov byte [snk_ny], -1
     mov byte [snk_started], 1
     ret
-.ask_down:                         ; reject when moving up
+.ask_down:
+    cmp byte [snk_nx], 0
+    jne .ask_dnc
+    cmp byte [snk_ny], -1
+    je .ask_ret
+.ask_dnc:
     cmp byte [snk_dx], 0
     jne .ask_dnok
     cmp byte [snk_dy], -1
@@ -502,7 +564,12 @@ app_snake_key:
     mov byte [snk_ny], 1
     mov byte [snk_started], 1
     ret
-.ask_left:                         ; reject when moving right
+.ask_left:
+    cmp byte [snk_nx], 1
+    jne .ask_lfc
+    cmp byte [snk_ny], 0
+    je .ask_ret
+.ask_lfc:
     cmp byte [snk_dx], 1
     jne .ask_lfok
     cmp byte [snk_dy], 0
@@ -512,7 +579,12 @@ app_snake_key:
     mov byte [snk_ny], 0
     mov byte [snk_started], 1
     ret
-.ask_right:                        ; reject when moving left
+.ask_right:
+    cmp byte [snk_nx], -1
+    jne .ask_rtc
+    cmp byte [snk_ny], 0
+    je .ask_ret
+.ask_rtc:
     cmp byte [snk_dx], -1
     jne .ask_rtok
     cmp byte [snk_dy], 0
@@ -2446,14 +2518,15 @@ s_tm_help:
     db "  whoami     show the current user", 10
     db "  uptime     show seconds since boot", 10
     db "  reboot     restart the desktop", 10
-    db "Open an app by name: paint, music,", 10
-    db "demos, calc, cal, settings, about", 0
+    db "Open an app by name: paint, music, demos,", 10
+    db "calc, cal, settings, about, snake", 10, 0
 s_tm_unk:   db "Unknown command: ", 0
 s_tm_unk2:  db "Type 'help' for the list of commands.", 0
 s_tm_ver1:  db "DemoOS 2.1 - 32-bit x86, NASM", 0
 s_tm_ver2:  db "Display 1280x800x32 VBE - PS/2 mouse + keyboard", 0
 s_tm_ls:    db "Terminal   Paint   Music   Demos", 0
 s_tm_ls2:   db "Calculator   Calendar   Settings   About", 0
+s_tm_ls3:   db "Snake", 0
 s_tm_who:   db "user", 0
 s_tm_up1:   db "Uptime: ", 0
 s_tm_up2:   db " s (", 0
@@ -2487,6 +2560,10 @@ term_prompt:
     push ecx
     push esi
     push edi
+    cmp word [term_col], 0        ; never overwrite a partial last line
+    je .tpr_row
+    call term_newline
+.tpr_row:
     movzx eax, word [term_row]
     shl eax, 6
     mov edi, term_grid
@@ -2745,6 +2822,8 @@ term_exec:
     mov esi, s_tm_ls
     call term_line
     mov esi, s_tm_ls2
+    call term_line
+    mov esi, s_tm_ls3
     call term_line
     jmp .tx_done
 .tx_whoami:

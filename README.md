@@ -4,7 +4,7 @@
 
 **DemoOS 2.1** là một hệ điều hành nhỏ do tự viết bằng hợp ngữ (assembly), chạy thẳng trên phần cứng ảo QEMU — không cần Windows / DOS / Linux.
 
-Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, cửa sổ kéo/thu/đóng, menu Start, đồng hồ lớn, nghe nhạc, Terminal) với một loạt nâng cấp: chữ sắc nét hơn, compositor nhanh hơn (SSE2) giữ ~60 FPS khi mở nhiều ứng dụng, **thanh taskbar có nút cho từng cửa sổ đang mở**, hai ứng dụng mới (**Máy tính** và **Lịch**), thêm wallpaper **Aurora**, cảnh **TUNNEL** trong Demos, và màn hình **Shutting down** rồi tự tắt máy ảo QEMU.
+Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, cửa sổ kéo/thu/đóng, menu Start, đồng hồ lớn, nghe nhạc, Terminal) với một loạt nâng cấp: chữ sắc nét hơn, compositor nhanh hơn (SSE2) giữ ~60 FPS khi mở nhiều ứng dụng, **thanh taskbar có nút cho từng cửa sổ đang mở**, hai ứng dụng mới (**Máy tính** và **Lịch**), thêm wallpaper **Aurora**, cảnh **TUNNEL** trong Demos, và màn hình **Shutting down** rồi tự tắt máy ảo QEMU. Bản mới nhất còn có: **game Snake**, **menu chuột phải** (desktop / taskbar / cửa sổ / icon), **kéo icon desktop**, phím **Windows** bật/tắt menu Start, và Terminal **mở ứng dụng theo tên**.
 
 ## 🚀 Cách chạy
 
@@ -16,8 +16,14 @@ Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, c
 ## 🖱️ Cách dùng
 
 - **Di chuột**: con trỏ trong DemoOS đi theo con trỏ chuột thật, theo đúng tỉ lệ cửa sổ (không cần bấm để "grab" chuột). Con trỏ Windows vẫn tự do ra vào cửa sổ; bấm vào cửa sổ QEMU một lần để bàn phím nhận phím.
-- **Cột icon bên trái màn hình (8 icon)**: Terminal, Paint, Music, Demos, Calculator, Calendar, Settings, About — click vào để mở ứng dụng; rê chuột lên icon sẽ hiện thẻ tên.
-- **Nút Start** (góc dưới-trái, thanh panel): mở menu gồm 8 ứng dụng, Restart và Shut Down (có dòng tiêu đề "DemoOS 2.1  Desktop").
+- **Cột icon bên trái màn hình (9 icon)**: Terminal, Paint, Music, Demos, Calculator, Calendar, Settings, About, Snake — click vào để mở ứng dụng; rê chuột lên icon sẽ hiện thẻ tên. **Kéo icon** để đổi chỗ (thả chuột giữ nguyên vị trí mới; click không kéo vẫn mở app; icon được kẹp trong màn hình).
+- **Nút Start** (góc dưới-trái, thanh panel) hoặc **phím Windows**: mở/đóng menu gồm 9 ứng dụng, Restart và Shut Down (có dòng tiêu đề "DemoOS 2.1  Desktop").
+- **Menu chuột phải** (context menu):
+  - Desktop: *Minimize All*, *Settings*.
+  - Nút taskbar: *Focus / Restore*, *Minimize*, *Close*.
+  - Cửa sổ (thanh tiêu đề): *Minimize*, *Close*.
+  - Icon desktop: *Open*.
+  - Click trái ra ngoài để đóng menu; chuột phải chỗ khác sẽ mở menu ở vị trí mới.
 - **Thanh taskbar** (dải dưới cùng): mỗi cửa sổ đang mở có một nút icon riêng, xếp theo thứ tự mở. Cửa sổ đang hoạt động có vạch sáng xanh bên dưới; cửa sổ đã thu nhỏ bị làm mờ. Click nút taskbar: đưa cửa sổ lên trước; click lần nữa khi nó đang ở trên cùng: thu nhỏ; click tiếp: khôi phục. Đóng cửa sổ thì nút biến mất.
 - **Cửa sổ**: kéo thanh tiêu đề để di chuyển; thanh tiêu đề có icon của ứng dụng; nút `__` thu nhỏ; nút `X` đóng; click lại icon / mục menu của một app đang mở để khôi phục và đưa lên focus (không mở trùng). Cửa sổ được xếp lớp thật sự: cửa sổ vừa click luôn nổi lên trên.
 - **Bàn phím**: phím được gõ vào CỬA SỔ ĐANG HOẠT ĐỘNG (cửa sổ vừa click / vừa mở). Terminal nhận chữ để gõ lệnh; Calculator nhận số và phép tính; Calendar nhận phím mũi tên và T; Settings nhận các phím mũi tên.
@@ -38,10 +44,11 @@ Cửa sổ dòng lệnh 60x20, gõ bằng bàn phím thật. Hỗ trợ Backspac
 | `date` | Ngày hiện tại |
 | `time` | Giờ hiện tại |
 | `ver` | Phiên bản hệ điều hành |
-| `ls` | Liệt kê 8 ứng dụng |
+| `ls` | Liệt kê 9 ứng dụng |
 | `whoami` | Người dùng hiện tại |
 | `uptime` | Thời gian đã chạy |
 | `reboot` | Khởi động lại desktop |
+| `paint`, `music`, `demos`, `calc`, `cal`, `settings`, `about`, `snake` | Mở ứng dụng tương ứng (app đã mở thì được khôi phục + focus) |
 
 ### 🎨 Paint
 
@@ -80,6 +87,15 @@ Lịch tháng hiện tại, đọc ngày giờ thật từ đồng hồ máy:
 - Nút `<` / `>` chuyển tháng (qua năm mới được tính đúng năm nhuận), nút **Today** quay về hôm nay.
 - Bàn phím: mũi tên trái/phải chuyển tháng, lên/xuống chuyển năm, `T` về hôm nay.
 
+### 🐍 Snake
+
+Game rắn cổ điển trên lưới 40x25 ô (vừa khít vùng nội dung 640x400 của cửa sổ):
+
+- Mũi tên (hoặc click) để bắt đầu / điều khiển; không cho phép quay đầu 180° trong cùng một bước (kể cả bấm nhanh 2 phím ngược nhau).
+- Ăn thức ăn đỏ: điểm +1, rắn dài thêm 1 đốt (tối đa 255 đốt), thức ăn mới không bao giờ sinh đè lên thân.
+- Chạm tường hoặc tự cắn thân → **Game Over** (hiện điểm cuối); bấm phím bất kỳ hoặc click để chơi lại.
+- Đi vào ô đuôi đang rời ra trong cùng bước là hợp lệ (luật snake cổ điển). Tốc độ ~6.7 bước/giây; cửa sổ thu nhỏ thì game tạm dừng; Restart desktop sẽ đặt lại game.
+
 ### ⚙️ Settings
 
 Tuỳ chỉnh desktop, áp dụng ngay lập tức:
@@ -109,11 +125,12 @@ core.inc       VBE, định thời PIT, loa, chuột, hàng đợi bàn phím,
                đọc RTC (giờ + ngày tháng), dịch phím
 intr.inc       IDT + PIC + xử lý ngắt IRQ0 (timer) / IRQ1 (bàn phím) /
                IRQ12 (chuột)
-gui.inc        desktop, đồng hồ lớn, cửa sổ, taskbar, menu Start,
-               compositor theo vùng hư hại, vòng lặp vẽ chính, shutdown
+gui.inc        desktop, icon kéo được, menu chuột phải, đồng hồ lớn, cửa sổ,
+               taskbar, menu Start (phím Windows), compositor theo vùng hư hại,
+               vòng lặp vẽ chính, shutdown
 apps.inc       nội dung các ứng dụng (Terminal, Paint, Music + 4 bài
-               nhạc, Demos, Settings, About, Calculator, Calendar)
-gen_assets.py  sinh font / 11 icon / con trỏ / bảng phím (keymap.asm)
+               nhạc, Demos, Settings, About, Calculator, Calendar, Snake)
+gen_assets.py  sinh font / 12 icon / con trỏ / bảng phím (keymap.asm)
 assets.inc     nhúng các file .bin (font, icon, con trỏ) vào kernel
 keymap.asm     bảng scancode -> ký tự (thường + Shift), tự sinh
 sine.asm       bảng sin dùng cho màu / hiệu ứng
@@ -138,7 +155,9 @@ font_*.bin, icons32.bin, icons48.bin, cursor.bin  asset đã sinh
 - **Calculator** dùng số nguyên dấu phẩy tĩnh (nhân 100) cho cộng/trừ, và lệnh x87 (`fild/fmul/fdiv/fistp`) cho nhân/chia, kiểm tra tràn số và chia cho 0.
 - **Calendar** tính thứ bằng thuật toán Sakamoto, kiểm tra năm nhuận, ngày hôm nay lấy từ RTC.
 - **Nhạc chip-tune**: dữ liệu nốt (số chia PIT + độ dài theo tick 60 Hz) cho 4 bài, phát bằng PIT channel 2 → PC speaker thật. QEMU được bật `-machine pcspk-audiodev=snd0 -audiodev sdl,id=snd0` để tiếng loa đi ra loa thật của máy; dữ liệu âm thanh đã được kiểm chứng bằng cách ghi ra file WAV (đúng tần số các nốt).
-- **Restart** = khởi động lại mềm trong guest (xoá cửa sổ, dừng nhạc, xoá màn hình Terminal, đặt lại taskbar/Calculator/Calendar, vẽ lại desktop) — KHÔNG reset phần cứng, nên chuột và bàn phím vẫn hoạt động bình thường ngay sau đó.
+- **Snake**: lưới 40x25 ô 16px, thân rắn lưu trong ring buffer 256 ô (mỗi ô 1 word: `cx | cy<<8`), đầu là chỉ số ring. Mỗi bước `snk_step` tính ô mới, kiểm tra tường/thân (bỏ qua ô đuôi đang rời ra), ăn thì tăng điểm/độ dài và sinh thức ăn mới bằng LCG có kiểm tra không đè thân. Game chỉ vẽ lại khi bàn cờ đổi (qua damage rect như mọi app khác), phím mũi tên đi qua keymap mở rộng (mã 128–131).
+- **Bàn phím mở rộng (E0)**: `kbd_handler` nhận tiền tố E0 cho phím Windows (E0 5B/5C → cờ `win_key_pressed`, bật/tắt Start menu), Ctrl phải (E0 1D/9D → modifier Ctrl, không kẹt), phím mũi tên (E0 48/4B/4D/50 → mã 128–131), bỏ qua mã nhả và fake-Shift của PrintScreen.
+- **Restart** = khởi động lại mềm trong guest (xoá cửa sổ, dừng nhạc, xoá màn hình Terminal, đặt lại taskbar/Calculator/Calendar, đưa icon về cột mặc định, xoá trạng thái Snake/context menu, vẽ lại desktop) — KHÔNG reset phần cứng, nên chuột và bàn phím vẫn hoạt động bình thường ngay sau đó.
 - **Shut Down** = hiện màn hình splash "Shutting down..." với thanh tiến trình chạy ~2 giây (dùng tick 60 Hz, HLT), sau đó gửi lệnh ACPI S5 (`out 0x604, 0x2000`) để QEMU tự thoát (kèm cổng Bochs 0x8900 dự phòng), cuối cùng vòng lặp HLT.
 
 ## 🔨 Tự build lại (tuỳ chọn)

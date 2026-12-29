@@ -149,12 +149,26 @@ kbd_handler:
     je .ks_mod                ; ordinary byte -> normal modifier/enqueue path
     mov byte [kbd_e0], 0      ; consume the prefix
     test eax, 0x80
-    jnz .keoi                 ; extended break code -> ignore
+    jnz .ke_e0brk             ; extended break code
     cmp al, 0x5B              ; left Windows  (make E0 5B)
     je .ke_win
     cmp al, 0x5C              ; right Windows (make E0 5C)
     je .ke_win
-    jmp .ks_mod               ; other extended key (arrows etc.) -> enqueue as before
+    cmp al, 0x1D              ; right Ctrl make (E0 1D)
+    jne .ke_e0chk
+    mov byte [kbd_lctrl], 1
+    jmp .keoi
+.ke_e0chk:
+    cmp al, 0x2A              ; PrintScreen prefix (E0 2A E0 37): fake LShift,
+    je .keoi                  ; not a real key - ignore (no stuck shift)
+    cmp al, 0x37
+    je .keoi
+    jmp .ks_enq               ; other extended key (arrows etc.) -> enqueue
+.ke_e0brk:
+    cmp al, 0x9D              ; right Ctrl break (E0 9D)
+    jne .keoi                 ; other extended breaks -> ignore (also E0 AA
+    mov byte [kbd_lctrl], 0   ; fake-Shift release of PrintScreen: no stuck)
+    jmp .keoi
 .ke_win:
     mov byte [win_key_pressed], 1
     jmp .keoi
@@ -197,6 +211,7 @@ kbd_handler:
 .ks7:
     test eax, 0x80            ; ignore key release codes
     jnz .keoi
+.ks_enq:
     ; --- printable/special make code: enqueue with modifier snapshot ---
     mov ebx, eax
     mov ecx, [kbd_q_head]

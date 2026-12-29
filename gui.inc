@@ -3004,6 +3004,12 @@ soft_restart:
     mov dword [hover_icon], -1
     mov dword [sm_hover], -1
     mov byte [start_hover], 0
+    mov byte [ctx_open], 0
+    mov dword [ctx_hover], -1
+    mov dword [drag_icon], -1
+    mov byte [win_key_pressed], 0
+    mov byte [snk_init], 0        ; next Snake open starts a fresh game
+    call init_desk_pos            ; icons back to their default left column
     mov byte [cal_inited], 0
     mov byte [calc_inited], 0
     mov byte [scene_dirty], 1
