@@ -49,6 +49,7 @@ APP_SETTINGS  equ 4
 APP_ABOUT     equ 5
 APP_CALC      equ 6
 APP_CAL        equ 7
+APP_SNAKE      equ 8
 
 ; icon ids
 ICON_START    equ 0
@@ -62,6 +63,7 @@ ICON_RESTART  equ 7
 ICON_SHUTDOWN equ 8
 ICON_CALC     equ 9
 ICON_CAL      equ 10
+ICON_SNAKE    equ 11
 
 ; taskbar (panel) layout
 taskbar_x0    equ 62

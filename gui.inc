@@ -6,11 +6,11 @@
 
 HORIZON   equ 470
 SM_W      equ 320
-SM_ITEMS  equ 10
+SM_ITEMS  equ 11
 SM_ITEM_H equ 42
 SM_HDR    equ 48
 SM_SEP    equ 6
-SM_H      equ SM_HDR + 8*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
+SM_H      equ SM_HDR + 9*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
 SM_X      equ 8
 SM_Y      equ PANEL_Y - SM_H
 
@@ -88,13 +88,13 @@ clock_ctr       dd 0
 win_table: times MAX_WIN*W_SIZE db 0
 
 ; desktop icons (8), parallel arrays
-desk_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT
-desk_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT
-desk_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about
-desk_n          equ 8
+desk_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, APP_SNAKE
+desk_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_SNAKE
+desk_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_snake
+desk_n          equ 9
 DI_X equ 40
 DI_Y0 equ 26
-DI_STEP equ 90
+DI_STEP equ 80
 ; movable icon positions (initialised by init_desk_pos to the left column)
 desk_x: times desk_n dd 0
 desk_y: times desk_n dd 0
@@ -107,9 +107,9 @@ ir_oy         dd 0
 ir_dx         dd 0                ; scratch: |dx| on release
 
 ; start menu items (first 8 are apps, last 2 are actions after a separator)
-sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, 200, 201
-sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_RESTART, ICON_SHUTDOWN
-sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_restart, s_lbl_shutdown
+sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, APP_SNAKE, 200, 201
+sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_SNAKE, ICON_RESTART, ICON_SHUTDOWN
+sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_snake, s_lbl_restart, s_lbl_shutdown
 
 ; cascade positions (index 0..7)
 casc_x: dd 150,186,222,258,294,330,366,150
@@ -976,7 +976,12 @@ app_title_ptr:
     mov eax, s_ttl_calc
     ret
 .at7:
+    cmp eax, APP_CAL
+    jne .at8
     mov eax, s_ttl_cal
+    ret
+.at8:
+    mov eax, s_ttl_snake
     ret
 
 ; ---------------------------------------------------------------------
@@ -1018,7 +1023,12 @@ app_icon_id:
     mov eax, ICON_SETTINGS
     ret
 .ai7:
+    cmp eax, APP_ABOUT
+    jne .ai8
     mov eax, ICON_ABOUT
+    ret
+.ai8:
+    mov eax, ICON_SNAKE
     ret
 
 ; ---------------------------------------------------------------------
@@ -1892,14 +1902,14 @@ draw_start_menu_rc:
     mov eax, ebx
     imul eax, eax, SM_ITEM_H
     add eax, SM_HDR
-    cmp ebx, 8
+    cmp ebx, 9
     jl .sm_nosep
     add eax, SM_SEP
 .sm_nosep:
     add eax, SM_Y
     mov [sm_iy], eax
     ; separator line before the action items (i == 8)
-    cmp ebx, 8
+    cmp ebx, 9
     jne .sm_noline
     mov eax, [sm_iy]
     sub eax, 4
@@ -2440,6 +2450,8 @@ handle_keys:
     je .hk_calc
     cmp eax, APP_CAL
     je .hk_cal
+    cmp eax, APP_SNAKE
+    je .hk_snake
     jmp .hk_loop
 .hk_term:
     mov eax, ebx
@@ -2508,6 +2520,20 @@ handle_keys:
     mov eax, [edi + W_BUF]
     push eax
     call app_cal
+    add esp, 12
+    call blit_win_content
+    jmp .hk_loop
+.hk_snake:
+    mov eax, ebx
+    call app_snake_key
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_snake
     add esp, 12
     call blit_win_content
     jmp .hk_loop
@@ -2742,6 +2768,8 @@ handle_input:
     je .hc_calc
     cmp eax, APP_CAL
     je .hc_cal
+    cmp eax, APP_SNAKE
+    je .hc_snake
     jmp .hi_done
 .hc_settings:
     call app_settings_click
@@ -2779,6 +2807,19 @@ handle_input:
     mov eax, [edi + W_BUF]
     push eax
     call app_cal
+    add esp, 12
+    call blit_win_content
+    jmp .hi_done
+.hc_snake:
+    call app_snake_click
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_snake
     add esp, 12
     call blit_win_content
     jmp .hi_done
@@ -2883,7 +2924,7 @@ sm_hit:
     cmp eax, SM_HDR
     jl .sm_keep
     sub eax, SM_HDR
-    mov ecx, 8 * SM_ITEM_H
+    mov ecx, 9 * SM_ITEM_H
     cmp eax, ecx
     jl .sm_main
     sub eax, ecx
@@ -3471,7 +3512,7 @@ update_hover:
     mov eax, [mouse_y]
     sub eax, SM_Y + SM_HDR
     jl .uh_sm_apply
-    mov ecx, 8 * SM_ITEM_H
+    mov ecx, 9 * SM_ITEM_H
     cmp eax, ecx
     jl .uh_sm_main
     sub eax, ecx
@@ -3525,7 +3566,7 @@ update_hover:
     inc ebx
     jmp .uh_winlp
 .uh_ic_scan:
-    cmp dword [drag_icon], -1
+    cmp dword [drag_icon], 0
     jge .uh_ic_apply          ; while dragging an icon: no hover card
     xor ebx, ebx
 .uh_ic_lp:
@@ -3906,6 +3947,8 @@ update_anim_windows:
     je .uaw_demos
     cmp eax, APP_MUSIC
     je .uaw_music
+    cmp eax, APP_SNAKE
+    je .uaw_snake
     jmp .uaw_next
 .uaw_demos:
     mov eax, [edi + W_H]
@@ -3963,6 +4006,42 @@ update_anim_windows:
     push dword MUS_BARS_H
     push dword MBW
     push dword MUS_BARS_Y
+    push dword 0
+    call damage_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_snake:
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_snake_anim
+    add esp, 12
+    test eax, eax
+    jz .uaw_next
+    call anim_top_ok
+    test eax, eax
+    jz .uaw_snake_dmg
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
+    push dword 0
+    call blit_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_snake_dmg:
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
     push dword 0
     call damage_win_part
     add esp, 16
@@ -4091,6 +4170,7 @@ s_lbl_calc:     db "Calculator", 0
 s_lbl_cal:      db "Calendar", 0
 s_lbl_settings: db "Settings", 0
 s_lbl_about:    db "About", 0
+s_lbl_snake:    db "Snake", 0
 s_lbl_restart:  db "Restart", 0
 s_lbl_shutdown: db "Shut Down", 0
 s_ttl_term:     db "Terminal", 0
@@ -4101,6 +4181,7 @@ s_ttl_calc:     db "Calculator", 0
 s_ttl_cal:      db "Calendar", 0
 s_ttl_settings: db "Settings", 0
 s_ttl_about:    db "About DemoOS", 0
+s_ttl_snake:    db "Snake", 0
 s_sm_title:     db "DemoOS", 0
 s_sm_sub:       db "v2.1  Desktop", 0
 s_ctx_focus:    db "Focus", 0

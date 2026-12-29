@@ -102,7 +102,7 @@ make_font(WIN + r"\segoeuib.ttf", 112, None, "font_clock.bin", clock=True, gamma
 #  2. Icons (32x32 and 48x48, RGBA stored as little-endian 0xAARRGGBB)
 # ---------------------------------------------------------------------
 ICON_NAMES = ["start", "terminal", "paint", "music", "demos",
-              "settings", "about", "restart", "shutdown", "calc", "cal"]
+              "settings", "about", "restart", "shutdown", "calc", "cal", "snake"]
 ICON_PX = 32                       # design grid
 SS = 4                             # supersampling
 BIGFONT = WIN + r"\segoeuib.ttf"
@@ -267,6 +267,32 @@ def draw_icon(name, size):
                 col = (56, 189, 248, 255) if (r == 0 and c == 1) else (148, 163, 184, 255)
                 d.rounded_rectangle([P(x, S), P(y, S), P(x + 2.4, S), P(y + 2.0, S)],
                                     radius=P(0.5, S), fill=col)
+    elif name == "snake":
+        img = grad_rounded(S, (13, 22, 38), (8, 12, 24), 7)
+        d = ImageDraw.Draw(img)
+        body = (76, 175, 80, 255)      # 0x4CAF50 - in-game body green
+        head = (124, 252, 154, 255)    # 0x7CFC9A - in-game head green
+        food = (255, 95, 109, 255)     # 0xFF5F6D - in-game food red
+        # body: three rounded cells in a row, head leading to the right
+        cs = 4.6
+        for x in [6.2, 11.0, 15.8]:
+            d.rounded_rectangle([P(x, S), P(17.2, S), P(x + cs, S), P(17.2 + cs, S)],
+                                radius=P(1.3, S), fill=body)
+        hx, hy = 20.6, 16.8
+        d.rounded_rectangle([P(hx, S), P(hy, S), P(hx + cs + 0.6, S), P(hy + cs + 0.6, S)],
+                            radius=P(1.5, S), fill=head)
+        # eyes (facing right)
+        d.ellipse([P(hx + 2.6, S), P(hy + 1.1, S), P(hx + 3.7, S), P(hy + 2.2, S)],
+                  fill=(10, 15, 26, 255))
+        d.ellipse([P(hx + 2.6, S), P(hy + 3.0, S), P(hx + 3.7, S), P(hy + 4.1, S)],
+                  fill=(10, 15, 26, 255))
+        # tongue
+        d.line([(P(hx + cs + 0.6, S), P(hy + cs / 2 + 0.3, S)),
+                (P(hx + cs + 2.4, S), P(hy + cs / 2 + 0.3, S))],
+               fill=food, width=max(1, P(0.7, S)))
+        # food pellet, upper right, with a highlight
+        d.ellipse([P(22.5, S), P(6.5, S), P(26.3, S), P(10.3, S)], fill=food)
+        d.ellipse([P(23.4, S), P(7.2, S), P(24.4, S), P(8.2, S)], fill=(255, 200, 205, 255))
     else:
         raise ValueError(name)
     return img.resize((size, size), Image.LANCZOS)

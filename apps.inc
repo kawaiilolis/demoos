@@ -27,6 +27,8 @@ render_window:
     je .rw_calc
     cmp eax, APP_CAL
     je .rw_cal
+    cmp eax, APP_SNAKE
+    je .rw_snake
     jmp .rw_placeholder
 .rw_term:
     push dword [ebp+16]
@@ -84,6 +86,13 @@ render_window:
     call app_cal
     add esp, 12
     jmp .rw_done
+.rw_snake:
+    push dword [ebp+16]
+    push dword [ebp+12]
+    push dword [ebp+8]
+    call app_snake
+    add esp, 12
+    jmp .rw_done
 .rw_placeholder:
     push dword [ebp+16]
     push dword [ebp+12]
@@ -91,6 +100,469 @@ render_window:
     call app_placeholder
     add esp, 12
 .rw_done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+; =====================================================================
+;  Snake (APP_SNAKE) - ring-buffer snake on a 40x25 grid of 16px cells
+;  filling the 640x400 content area.  Arrow keys steer (one buffered turn
+;  per step, no instant reversal), food grows + scores, wall/self ends the
+;  game, any key or click restarts.  Driven by update_anim_windows via
+;  app_snake_anim, which only redraws on a step that changed the board.
+; =====================================================================
+SNAKE_CELL   equ 16
+SNAKE_GW     equ 40              ; 640 / 16
+SNAKE_GH     equ 25              ; 400 / 16
+SNAKE_SPEED  equ 9               ; timer ticks per step (~10 moves/sec at 93 Hz)
+MAXSNK       equ 256             ; ring size, power of two -> wraps at 256
+
+snk_body    times MAXSNK dw 0    ; cell = cx | (cy << 8)
+snk_head    db 0                 ; ring index of the head
+snk_len     db 0
+snk_dx      db 1                 ; committed direction (signed -1/0/1)
+snk_dy      db 0
+snk_nx      db 1                 ; buffered direction from the keyboard
+snk_ny      db 0
+snk_fx      db 0                 ; food cell
+snk_fy      db 0
+snk_score   dd 0
+snk_over    db 0
+snk_started db 0
+snk_moved   db 0                 ; set by snk_step when the board changed
+snk_tcnt    dd 0
+snk_rng     dd 0x2545F491
+snk_init    db 0
+snk_sbuf    times 40 db 0        ; "Score: N"
+snk_itmp    times 24 db 0        ; itoa digit scratch
+snk_lbl     dd 0
+snk_tx      dd 0
+snk_ty      dd 0
+snk_buf     dd 0
+snk_bw      dd 0
+snk_bh      dd 0
+snk_iba     dd 0
+snk_ibn     dd 0
+snk_ct_str  dd 0
+snk_ct_y    dd 0
+snk_ct_col  dd 0
+snk_ct_x    dd 0
+snk_ct_y2   dd 0
+s_snk_score:   db "Score: ", 0
+s_snk_over:    db "Game Over", 0
+s_snk_restart: db "Press any key to restart", 0
+s_snk_intro:   db "Press an arrow key or click to start", 0
+
+snk_reset:
+    mov byte [snk_len], 3
+    mov byte [snk_head], 2
+    mov esi, snk_body
+    mov word [esi + 2*2], 20 | (12 << 8)     ; head (20,12)
+    mov word [esi + 1*2], 19 | (12 << 8)
+    mov word [esi + 0*2], 18 | (12 << 8)
+    mov byte [snk_dx], 1
+    mov byte [snk_dy], 0
+    mov byte [snk_nx], 1
+    mov byte [snk_ny], 0
+    mov dword [snk_score], 0
+    mov byte [snk_over], 0
+    mov byte [snk_started], 0
+    mov byte [snk_moved], 0
+    mov dword [snk_tcnt], 0
+    call snk_newfood
+    mov byte [snk_init], 1
+    ret
+
+snk_newfood:
+    mov eax, [snk_rng]
+    imul eax, eax, 1103515245
+    add eax, 12345
+    mov [snk_rng], eax
+    shr eax, 16
+    xor edx, edx
+    mov ecx, SNAKE_GW
+    div ecx
+    mov [snk_fx], dl
+    mov eax, [snk_rng]
+    shr eax, 8
+    xor edx, edx
+    mov ecx, SNAKE_GH
+    div ecx
+    mov [snk_fy], dl
+    ret
+
+; snk_step: advance one cell every SNAKE_SPEED ticks; sets snk_moved.
+snk_step:
+    mov byte [snk_moved], 0
+    cmp byte [snk_over], 0
+    jne .ss_ret
+    cmp byte [snk_started], 0
+    je .ss_ret
+    inc dword [snk_tcnt]
+    cmp dword [snk_tcnt], SNAKE_SPEED
+    jb .ss_ret
+    mov dword [snk_tcnt], 0
+    movzx eax, byte [snk_nx]              ; commit buffered direction
+    mov [snk_dx], al
+    movzx eax, byte [snk_ny]
+    mov [snk_dy], al
+    mov esi, snk_body
+    movzx eax, byte [snk_head]
+    movzx edx, word [esi + eax*2]         ; head cell
+    movzx ecx, dl                         ; cx
+    movzx edx, dh                         ; cy
+    movsx eax, byte [snk_dx]
+    add ecx, eax
+    movsx eax, byte [snk_dy]
+    add edx, eax
+    cmp ecx, SNAKE_GW                     ; wall (catches <0 too, unsigned)
+    jae .ss_over
+    cmp edx, SNAKE_GH
+    jae .ss_over
+    shl edx, 8
+    or  edx, ecx                          ; edx = new cell
+    ; self collision against every segment
+    movzx ecx, byte [snk_head]
+    movzx ebx, byte [snk_len]
+.ss_col:
+    test ebx, ebx
+    jz .ss_nocol
+    movzx eax, word [esi + ecx*2]
+    cmp eax, edx
+    je .ss_over
+    dec ecx
+    jns .ss_colx
+    mov ecx, 255
+.ss_colx:
+    dec ebx
+    jnz .ss_col
+.ss_nocol:
+    movzx eax, byte [snk_fx]              ; food?
+    movzx ebx, byte [snk_fy]
+    shl ebx, 8
+    or  eax, ebx
+    cmp eax, edx
+    je .ss_eat
+.ss_move:
+    inc byte [snk_head]                   ; byte wraps 255 -> 0
+    movzx ecx, byte [snk_head]
+    mov [esi + ecx*2], dx
+    mov byte [snk_moved], 1
+    jmp .ss_done
+.ss_eat:
+    inc dword [snk_score]
+    push edx                      ; snk_newfood clobbers EAX/ECX/EDX - keep
+    call snk_newfood              ; the new head cell in EDX
+    pop edx
+    movzx eax, byte [snk_len]
+    cmp eax, MAXSNK - 1           ; len is a byte: cap at 255 (was: cap at
+    jae .ss_move                  ; 256, which never triggers -> wrap to 0)
+    inc byte [snk_len]
+    jmp .ss_move
+.ss_over:
+    mov byte [snk_over], 1
+    mov byte [snk_moved], 1
+.ss_done:
+.ss_ret:
+    ret
+
+; snk_itoa: decimal of [snk_ibn] -> NUL-terminated at [snk_iba]
+snk_itoa:
+    push ebx
+    push ecx
+    push edx
+    push esi
+    push edi
+    mov edi, [snk_iba]
+    mov eax, [snk_ibn]
+    test eax, eax
+    jnz .it_nz
+    mov byte [edi], '0'
+    inc edi
+    mov byte [edi], 0
+    jmp .it_done
+.it_nz:
+    lea esi, [snk_itmp + 20]
+.it_loop:
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    add dl, '0'
+    dec esi
+    mov [esi], dl
+    test eax, eax
+    jnz .it_loop
+.it_copy:
+    mov al, [esi]
+    inc esi
+    mov [edi], al
+    test al, al
+    jz .it_done
+    inc edi
+    jmp .it_copy
+.it_done:
+    pop edi
+    pop esi
+    pop edx
+    pop ecx
+    pop ebx
+    ret
+
+; snk_fmt_score: build "Score: N" into snk_sbuf
+snk_fmt_score:
+    push eax
+    push esi
+    push edi
+    mov esi, s_snk_score
+    mov edi, snk_sbuf
+.fs_cp:
+    lodsb
+    test al, al
+    jz .fs_cpd
+    stosb
+    jmp .fs_cp
+.fs_cpd:
+    mov [snk_iba], edi
+    mov eax, [snk_score]
+    mov [snk_ibn], eax
+    call snk_itoa
+    pop edi
+    pop esi
+    pop eax
+    ret
+
+; snk_center_text: draw [snk_ct_str] centred horizontally at y=[snk_ct_y]
+snk_center_text:
+    push eax
+    push ebx
+    push ecx
+    push edx
+    push dword [snk_ct_str]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, [snk_bw]
+    sub ecx, eax
+    sar ecx, 1
+    mov [snk_ct_x], ecx
+    mov eax, [snk_ct_y]
+    mov [snk_ct_y2], eax
+    draw_text_call font_ui, [snk_buf], [snk_bw], [snk_bh], [snk_ct_x], [snk_ct_y2], [snk_ct_col], [snk_ct_str]
+    pop edx
+    pop ecx
+    pop ebx
+    pop eax
+    ret
+
+; app_snake(buf, bw, bh)
+app_snake:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    cmp byte [snk_init], 0
+    jne .as_initd
+    call snk_reset
+.as_initd:
+    mov eax, [ebp+8]
+    mov [snk_buf], eax
+    mov eax, [ebp+12]
+    mov [snk_bw], eax
+    mov eax, [ebp+16]
+    mov [snk_bh], eax
+    fill_rect_call [snk_buf], [snk_bw], [snk_bh], 0, 0, [snk_bw], [snk_bh], 0x0A0F1A
+    ; food
+    movzx eax, byte [snk_fx]
+    imul eax, eax, SNAKE_CELL
+    add eax, 2
+    mov [snk_tx], eax
+    movzx eax, byte [snk_fy]
+    imul eax, eax, SNAKE_CELL
+    add eax, 2
+    mov [snk_ty], eax
+    fill_rect_call [snk_buf], [snk_bw], [snk_bh], [snk_tx], [snk_ty], 12, 12, 0xFF5F6D
+    ; snake: head then body
+    mov esi, snk_body
+    movzx ecx, byte [snk_head]
+    movzx edx, word [esi + ecx*2]
+    movzx ebx, dl
+    movzx edi, dh
+    imul ebx, ebx, SNAKE_CELL
+    add ebx, 1
+    imul edi, edi, SNAKE_CELL
+    add edi, 1
+    mov [snk_tx], ebx
+    mov [snk_ty], edi
+    fill_rect_call [snk_buf], [snk_bw], [snk_bh], [snk_tx], [snk_ty], 14, 14, 0x7CFC9A
+    ; RELOAD the ring index: the head's fill_rect_call clobbered ECX (it only
+    ; preserves EBX/ESI/EDI/EBP).  Without this the body loop starts at a
+    ; garbage index and reads past the ring -> segments at cell (0,0).
+    movzx ecx, byte [snk_head]
+    movzx edx, byte [snk_len]
+    cmp edx, 1
+    jbe .as_nosnake              ; len <= 1: head only (guards dec underflow)
+    dec edx
+.as_body:
+    dec ecx
+    jns .as_bw
+    mov ecx, 255
+.as_bw:
+    movzx eax, word [esi + ecx*2]
+    movzx ebx, al
+    movzx edi, ah
+    imul ebx, ebx, SNAKE_CELL
+    add ebx, 1
+    imul edi, edi, SNAKE_CELL
+    add edi, 1
+    mov [snk_tx], ebx
+    mov [snk_ty], edi
+    ; fill_rect clobbers EAX/ECX/EDX (keeps only EBX/ESI/EDI/EBP) - the ring
+    ; index (ECX) and the segment counter (EDX) are loop-carried, so they
+    ; must survive the call.  (Losing them made the loop spin forever on
+    ; garbage cell values - the original Snake freeze.)
+    push ecx
+    push edx
+    fill_rect_call [snk_buf], [snk_bw], [snk_bh], [snk_tx], [snk_ty], 14, 14, 0x4CAF50
+    pop edx
+    pop ecx
+    dec edx
+    jnz .as_body
+.as_nosnake:
+    ; score
+    call snk_fmt_score
+    mov eax, snk_sbuf
+    mov [snk_lbl], eax
+    draw_text_call font_ui, [snk_buf], [snk_bw], [snk_bh], 10, 8, 0x009FB4D6, [snk_lbl]
+    ; overlays
+    cmp byte [snk_over], 0
+    je .as_intro_chk
+    fill_rect_call [snk_buf], [snk_bw], [snk_bh], 0, 0, [snk_bw], [snk_bh], 0x0A0F1A
+    mov dword [snk_ct_str], s_snk_over
+    mov dword [snk_ct_y], 150
+    mov dword [snk_ct_col], 0x00FF6B6B
+    call snk_center_text
+    mov dword [snk_ct_str], s_snk_restart
+    mov dword [snk_ct_y], 205
+    mov dword [snk_ct_col], 0x009FB4D6
+    call snk_center_text
+    jmp .as_done
+.as_intro_chk:
+    cmp byte [snk_started], 0
+    je .as_intro
+    jmp .as_done
+.as_intro:
+    mov dword [snk_ct_str], s_snk_intro
+    mov dword [snk_ct_y], 180
+    mov dword [snk_ct_col], 0x009FB4D6
+    call snk_center_text
+.as_done:
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+; app_snake_key: EAX = key code (128 up, 129 down, 130 left, 131 right)
+app_snake_key:
+    cmp byte [snk_over], 0
+    je .ask_alive
+    call snk_reset                 ; any key restarts after a game over
+    mov byte [snk_started], 1
+    ret
+.ask_alive:
+    cmp eax, 128
+    je .ask_up
+    cmp eax, 129
+    je .ask_down
+    cmp eax, 130
+    je .ask_left
+    cmp eax, 131
+    je .ask_right
+    ret
+.ask_up:                           ; reject reversal when moving down
+    cmp byte [snk_dx], 0
+    jne .ask_upok
+    cmp byte [snk_dy], 1
+    je .ask_ret
+.ask_upok:
+    mov byte [snk_nx], 0
+    mov byte [snk_ny], -1
+    mov byte [snk_started], 1
+    ret
+.ask_down:                         ; reject when moving up
+    cmp byte [snk_dx], 0
+    jne .ask_dnok
+    cmp byte [snk_dy], -1
+    je .ask_ret
+.ask_dnok:
+    mov byte [snk_nx], 0
+    mov byte [snk_ny], 1
+    mov byte [snk_started], 1
+    ret
+.ask_left:                         ; reject when moving right
+    cmp byte [snk_dx], 1
+    jne .ask_lfok
+    cmp byte [snk_dy], 0
+    je .ask_ret
+.ask_lfok:
+    mov byte [snk_nx], -1
+    mov byte [snk_ny], 0
+    mov byte [snk_started], 1
+    ret
+.ask_right:                        ; reject when moving left
+    cmp byte [snk_dx], -1
+    jne .ask_rtok
+    cmp byte [snk_dy], 0
+    je .ask_ret
+.ask_rtok:
+    mov byte [snk_nx], 1
+    mov byte [snk_ny], 0
+    mov byte [snk_started], 1
+    ret
+.ask_ret:
+    ret
+
+; app_snake_click: click starts / restarts
+app_snake_click:
+    cmp byte [snk_over], 0
+    je .clk_live
+    call snk_reset
+    mov byte [snk_started], 1
+    ret
+.clk_live:
+    mov byte [snk_started], 1
+    ret
+
+; app_snake_anim(buf, bw, bh) -> EAX=1 when the board changed this tick
+app_snake_anim:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    cmp byte [snk_init], 0
+    jne .asa_go
+    call snk_reset
+.asa_go:
+    call snk_step
+    cmp byte [snk_moved], 0
+    je .asa_nodraw
+    mov eax, [ebp+16]
+    push eax
+    mov eax, [ebp+12]
+    push eax
+    mov eax, [ebp+8]
+    push eax
+    call app_snake
+    add esp, 12
+    mov eax, 1
+    jmp .asa_ret
+.asa_nodraw:
+    xor eax, eax
+.asa_ret:
     pop edi
     pop esi
     pop ebx
@@ -1960,6 +2432,7 @@ s_cmd_calc:   db "calc", 0
 s_cmd_cal:    db "cal", 0
 s_cmd_sett:   db "settings", 0
 s_cmd_about:  db "about", 0
+s_cmd_snake:  db "snake", 0
 
 s_tm_help:
     db "Available commands:", 10
@@ -2221,6 +2694,7 @@ term_exec:
     TEXACT .tx_cal, s_cmd_cal, 4
     TEXACT .tx_sett, s_cmd_sett, 9
     TEXACT .tx_about, s_cmd_about, 6
+    TEXACT .tx_snake, s_cmd_snake, 6
     ; unknown command
     mov esi, s_tm_unk
     call term_puts
@@ -2317,6 +2791,9 @@ term_exec:
     jmp .tx_done
 .tx_about:
     mov byte [term_open_app], APP_ABOUT + 1
+    jmp .tx_done
+.tx_snake:
+    mov byte [term_open_app], APP_SNAKE + 1
     jmp .tx_done
 .tx_done:
     pop edi
