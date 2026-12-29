@@ -23,6 +23,8 @@ SCENE_BASE    equ 0x02800000
 RECT_BASE     equ 0x02C00000   ; contiguous compose buffer for the damage rect
 WIN_BASE      equ 0x03000000
 DCLK_BASE     equ 0x03C00000   ; cached desktop-clock layer (DCLK_W x DCLK_H)
+UNDO_BASE     equ 0x04000000   ; Paint undo snapshot (640*400*4 = 1 MB)
+FLOODQ_BASE   equ 0x04100000   ; Paint flood-fill BFS queue (256K * 4 B = 1 MB)
 
 CURSOR_W      equ 24
 CURSOR_H      equ 36

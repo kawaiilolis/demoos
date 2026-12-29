@@ -798,6 +798,17 @@ s_ph_txt:    db "Coming soon", 0
 ;  PAINT app
 ; =====================================================================
 PAINT_TB_H   equ 40                 ; toolbar height
+PT_CLR_X     equ 372                ; CLR button
+PT_CLR_W     equ 40
+PT_UND_X     equ 418                ; UNDO button
+PT_UND_W     equ 54
+PT_TOOL_X0   equ 476                ; tool buttons P/E/L/R/F
+PT_TOOL_ST   equ 32
+PT_TOOL_SZ   equ 28
+PT_BTN_Y     equ 7                  ; swatch / CLR / UNDO row
+PT_BTN_H     equ 26
+PT_TOOL_Y    equ 6                  ; tool button row
+PT_CANVAS    equ 0x00F8FAFC         ; canvas white
 paint_color  dd 0x00111827
 paint_sel    db 0
 paint_dirty  db 0
@@ -806,16 +817,338 @@ paint_bw     dd 640
 paint_bh     dd 400
 pt_sx        dd 0
 pt_col       dd 0
+; --- Paint v2 state ---
+paint_tool   dd 0                   ; 0 pencil, 1 eraser, 2 line, 3 rect, 4 fill
+pt_down      db 0                   ; stroke in progress (LMB held on canvas)
+pt_px        dd 0                   ; previous point (pencil/eraser interpolation)
+pt_py        dd 0
+pt_lx        dd 0                   ; last drawn point (move-skip optimisation)
+pt_ly        dd 0
+pt_stx       dd 0                   ; stroke start (line/rect preview anchor)
+pt_sty       dd 0
+undo_valid   db 0                   ; UNDO_BASE holds a restorable snapshot
+pt_qh        dd 0                   ; flood queue head/tail
+pt_qt        dd 0
+pt_fx        dd 0                   ; flood-fill current cell
+pt_fy        dd 0
+pt_mx        dd 0                   ; tick: current mouse (content coords)
+pt_my        dd 0
+pt_str       dd 0                   ; scratch: string pointer
+; pt_hline memory args + DDA scratch
+pt_hx0       dd 0
+pt_hy0       dd 0
+pt_hx1       dd 0
+pt_hy1       dd 0
+pt_hbr       dd 6
+pt_hcol      dd 0
+pt_hdx       dd 0
+pt_hdy       dd 0
+pt_hn        dd 0
+pt_hincx     dd 0
+pt_hincy     dd 0
+pt_hxacc     dd 0
+pt_hyacc     dd 0
+pt_hi        dd 0
+pt_r0x       dd 0                   ; pt_rect2 scratch
+pt_r0y       dd 0
+pt_r1x       dd 0
+pt_r1y       dd 0
 
 paint_palette:
     dd 0x00111827, 0x00DC2626, 0x00EA580C, 0x00D97706
     dd 0x0016A34A, 0x000D9488, 0x002563EB, 0x004F46E5
     dd 0x009333EA, 0x00DB2777, 0x0092400E, 0x00FFFFFF
 
+; ---------------------------------------------------------------------
+;  pt_snapshot / pt_restore: copy the whole 640x400 canvas between
+;  paint_buf and UNDO_BASE (rep movsd, 64000 dwords).  Callers must
+;  preserve ESI/EDI (both do - they push them).
+; ---------------------------------------------------------------------
+pt_snapshot:
+    mov esi, [paint_buf]
+    mov edi, UNDO_BASE
+    mov ecx, [paint_bw]
+    imul ecx, [paint_bh]       ; pixels == dwords (1 px = 4 B = 1 dword);
+    rep movsd                  ; do NOT shr 2 here - that copied only 1/4
+    ret                        ; of the canvas (the undo "no-op" bug)
+
+pt_restore:
+    mov esi, UNDO_BASE
+    mov edi, [paint_buf]
+    mov ecx, [paint_bw]
+    imul ecx, [paint_bh]
+    rep movsd
+    ret
+
+; ---------------------------------------------------------------------
+;  pt_hline: DDA line from (pt_hx0,pt_hy0) to (pt_hx1,pt_hy1) plotting a
+;  pt_hbr x pt_hbr brush in pt_hcol at every step.  Plots are clamped to
+;  the canvas; the toolbar strip (y < PAINT_TB_H) is never painted.
+;  Clobbers EAX/ECX/EDX/ESI/EDI (callers push them).
+; ---------------------------------------------------------------------
+pt_hline:
+    mov eax, [pt_hx1]
+    sub eax, [pt_hx0]
+    jns .ph1d
+    neg eax
+.ph1d:
+    mov [pt_hdx], eax            ; store UNCONDITIONALLY - a jns that skips
+.ph1:                            ; the store left pt_hdx stale (n=1 dots)
+    mov eax, [pt_hy1]
+    sub eax, [pt_hy0]
+    jns .ph2d
+    neg eax
+.ph2d:
+    mov [pt_hdy], eax
+.ph2:
+    mov eax, [pt_hdx]
+    cmp eax, [pt_hdy]
+    jae .ph3
+    mov eax, [pt_hdy]
+.ph3:
+    inc eax
+    mov [pt_hn], eax                ; n = max(dx,dy) + 1 steps
+    mov eax, [pt_hdx]               ; inc_x = dx<<16 / n
+    shl eax, 16
+    xor edx, edx
+    mov ecx, [pt_hn]
+    div ecx
+    mov [pt_hincx], eax
+    mov eax, [pt_hdy]               ; inc_y = dy<<16 / n
+    shl eax, 16
+    xor edx, edx
+    mov ecx, [pt_hn]
+    div ecx
+    mov [pt_hincy], eax
+    mov eax, [pt_hx0]
+    shl eax, 16
+    mov [pt_hxacc], eax
+    mov eax, [pt_hy0]
+    shl eax, 16
+    mov [pt_hyacc], eax
+    mov dword [pt_hi], 0
+.ph4:
+    mov eax, [pt_hxacc]
+    shr eax, 16                     ; x
+    mov ecx, [pt_hyacc]
+    shr ecx, 16                     ; y
+    cmp eax, 0                      ; clamp x to [0, bw-br]
+    jge .ph5
+    xor eax, eax
+.ph5:
+    mov edx, [paint_bw]
+    sub edx, [pt_hbr]
+    cmp eax, edx
+    jle .ph6
+    mov eax, edx
+.ph6:
+    cmp ecx, PAINT_TB_H             ; clamp y to [TBH, bh-br]
+    jge .ph7
+    mov ecx, PAINT_TB_H
+.ph7:
+    mov edx, [paint_bh]
+    sub edx, [pt_hbr]
+    cmp ecx, edx
+    jle .ph8
+    mov ecx, edx
+.ph8:
+    mov edx, [paint_bw]             ; base = paint_buf + (y*bw + x)*4
+    imul edx, ecx
+    add edx, eax
+    shl edx, 2
+    add edx, [paint_buf]
+    mov edi, [pt_hcol]              ; colour
+    mov esi, [pt_hbr]               ; rows
+.phrow:
+    mov ecx, [pt_hbr]               ; cols per row - RELOADED each row!
+    ; (an empty .phrow label falling through to .phpix left ECX=0 from the
+    ;  previous row -> dec wrapped to 4 billion iterations = the freeze)
+.phpix:
+    mov [edx], edi
+    add edx, 4
+    dec ecx
+    jnz .phpix
+    mov eax, [paint_bw]             ; next row: skip (bw - br) pixels
+    sub eax, [pt_hbr]
+    shl eax, 2
+    add edx, eax
+    dec esi
+    jnz .phrow
+    mov eax, [pt_hxacc]
+    add eax, [pt_hincx]
+    mov [pt_hxacc], eax
+    mov eax, [pt_hyacc]
+    add eax, [pt_hincy]
+    mov [pt_hyacc], eax
+    inc dword [pt_hi]
+    mov eax, [pt_hi]
+    cmp eax, [pt_hn]
+    jb .ph4
+    ret
+
+; pt_rect2: 2px-ish outline (brush pt_hbr) of the rectangle
+; (pt_hx0,pt_hy0)-(pt_hx1,pt_hy1).  Clobbers like pt_hline.
+pt_rect2:
+    mov eax, [pt_hx0]
+    mov [pt_r0x], eax
+    mov eax, [pt_hy0]
+    mov [pt_r0y], eax
+    mov eax, [pt_hx1]
+    mov [pt_r1x], eax
+    mov eax, [pt_hy1]
+    mov [pt_r1y], eax
+    ; top edge
+    mov eax, [pt_r0x]
+    mov [pt_hx0], eax
+    mov eax, [pt_r0y]
+    mov [pt_hy0], eax
+    mov eax, [pt_r1x]
+    mov [pt_hx1], eax
+    mov eax, [pt_r0y]
+    mov [pt_hy1], eax
+    call pt_hline
+    ; bottom edge
+    mov eax, [pt_r0x]
+    mov [pt_hx0], eax
+    mov eax, [pt_r1y]
+    mov [pt_hy0], eax
+    mov eax, [pt_r1x]
+    mov [pt_hx1], eax
+    mov eax, [pt_r1y]
+    mov [pt_hy1], eax
+    call pt_hline
+    ; left edge
+    mov eax, [pt_r0x]
+    mov [pt_hx0], eax
+    mov eax, [pt_r0y]
+    mov [pt_hy0], eax
+    mov eax, [pt_r0x]
+    mov [pt_hx1], eax
+    mov eax, [pt_r1y]
+    mov [pt_hy1], eax
+    call pt_hline
+    ; right edge
+    mov eax, [pt_r1x]
+    mov [pt_hx0], eax
+    mov eax, [pt_r0y]
+    mov [pt_hy0], eax
+    mov eax, [pt_r1x]
+    mov [pt_hx1], eax
+    mov eax, [pt_r1y]
+    mov [pt_hy1], eax
+    call pt_hline
+    ret
+
+; ---------------------------------------------------------------------
+;  pt_fill: BFS flood fill from (EAX=x, ECX=y) with paint_color over the
+;  target-coloured region.  Queue lives at FLOODQ_BASE (256K packed
+;  x|y<<16 entries); a cell is coloured when enqueued, so each cell is
+;  visited once and the queue can never overflow.  The toolbar strip is
+;  protected.  Clobbers EAX/ECX/EDX/EBX/ESI/EDI (caller pushes them);
+;  EBX holds the target colour across pt_enq calls.
+; ---------------------------------------------------------------------
+pt_fill:
+    cmp ecx, PAINT_TB_H
+    jb .pf_ret                      ; toolbar: refuse
+    cmp eax, [paint_bw]
+    jae .pf_ret                     ; out of range (unsigned catches <0)
+    cmp ecx, [paint_bh]
+    jae .pf_ret
+    mov edx, ecx
+    imul edx, [paint_bw]
+    add edx, eax
+    shl edx, 2
+    add edx, [paint_buf]
+    mov ebx, [edx]                  ; target colour
+    cmp ebx, [paint_color]
+    je .pf_ret                      ; already the paint colour
+    mov esi, [paint_color]          ; colour the seed now (no mem->mem mov)
+    mov [edx], esi
+    mov esi, ecx
+    shl esi, 16
+    or  esi, eax                    ; packed seed
+    mov edi, [pt_qt]
+    and edi, 0x3FFFF
+    mov [FLOODQ_BASE + edi*4], esi
+    inc edi
+    and edi, 0x3FFFF
+    mov [pt_qt], edi
+    mov dword [pt_qh], 0
+.pf_loop:
+    mov eax, [pt_qh]
+    cmp eax, [pt_qt]
+    jae .pf_ret
+    mov esi, [FLOODQ_BASE + eax*4]
+    inc eax
+    and eax, 0x3FFFF
+    mov [pt_qh], eax
+    mov edi, esi
+    and edi, 0xFFFF                 ; x
+    shr esi, 16                     ; y
+    mov [pt_fx], edi
+    mov [pt_fy], esi
+    ; left neighbour
+    mov ecx, [pt_fx]
+    test ecx, ecx
+    jz .pf_nr2
+    dec ecx
+    mov edx, [pt_fy]
+    call pt_enq
+.pf_nr2:
+    mov ecx, [pt_fx]
+    inc ecx
+    cmp ecx, [paint_bw]
+    jae .pf_nr3
+    mov edx, [pt_fy]
+    call pt_enq
+.pf_nr3:
+    mov edx, [pt_fy]
+    dec edx
+    cmp edx, PAINT_TB_H
+    jb .pf_nr4
+    mov ecx, [pt_fx]
+    call pt_enq
+.pf_nr4:
+    mov edx, [pt_fy]
+    inc edx
+    cmp edx, [paint_bh]
+    jae .pf_loop
+    mov ecx, [pt_fx]
+    call pt_enq
+    jmp .pf_loop
+.pf_ret:
+    ret
+
+; pt_enq: colour+queue neighbour (ECX=nx, EDX=ny) when it matches the
+; target in EBX.  Clobbers EAX/ESI/EDI only.
+pt_enq:
+    mov eax, [paint_bw]
+    imul eax, edx
+    add eax, ecx
+    shl eax, 2
+    add eax, [paint_buf]
+    mov esi, [eax]
+    cmp esi, ebx
+    jne .pe_ret
+    mov esi, [paint_color]          ; no mem->mem mov on x86
+    mov [eax], esi
+    mov esi, edx
+    shl esi, 16
+    or  esi, ecx
+    mov edi, [pt_qt]
+    and edi, 0x3FFFF
+    mov [FLOODQ_BASE + edi*4], esi
+    inc edi
+    and edi, 0x3FFFF
+    mov [pt_qt], edi
+.pe_ret:
+    ret
+
 ; app_paint(buf, bw, bh): initial render (white canvas + toolbar)
 app_paint:
     push ebp
     mov ebp, esp
+    mov byte [undo_valid], 0        ; fresh canvas: no undo history
     mov eax, [ebp+8]
     mov [paint_buf], eax
     mov eax, [ebp+12]
@@ -900,26 +1233,25 @@ app_paint_toolbar:
     inc ebx
     jmp .pt_sw
 .pt_clr:
-    ; clear button bg
+    ; --- CLR button ---
     push dword 0x00334155
-    push dword 26
-    push dword 64
-    push dword 7
-    push dword 368
+    push dword PT_BTN_H
+    push dword PT_CLR_W
+    push dword PT_BTN_Y
+    push dword PT_CLR_X
     push dword [paint_bh]
     push dword [paint_bw]
     push dword [paint_buf]
     call fill_rect
     add esp, 32
-    ; "CLR" centred
     push dword s_paint_clr
     push dword font_ui
     call text_width
     add esp, 8
-    mov ecx, 64
+    mov ecx, PT_CLR_W
     sub ecx, eax
     sar ecx, 1
-    add ecx, 368
+    add ecx, PT_CLR_X
     push dword s_paint_clr
     push dword 0x00E5E7EB
     push dword 9
@@ -930,62 +1262,226 @@ app_paint_toolbar:
     push dword font_ui
     call draw_text
     add esp, 32
+    ; --- UNDO button (text dimmed while no snapshot) ---
+    push dword 0x00334155
+    push dword PT_BTN_H
+    push dword PT_UND_W
+    push dword PT_BTN_Y
+    push dword PT_UND_X
+    push dword [paint_bh]
+    push dword [paint_bw]
+    push dword [paint_buf]
+    call fill_rect
+    add esp, 32
+    mov eax, 0x0064748B
+    cmp byte [undo_valid], 0
+    je .pt_und_txt
+    mov eax, 0x00E5E7EB
+.pt_und_txt:
+    mov [pt_col], eax
+    push dword s_paint_und
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, PT_UND_W
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, PT_UND_X
+    push dword s_paint_und
+    push dword [pt_col]
+    push dword 9
+    push ecx
+    push dword [paint_bh]
+    push dword [paint_bw]
+    push dword [paint_buf]
+    push dword font_ui
+    call draw_text
+    add esp, 32
+    ; --- 5 tool buttons P/E/L/R/F ---
+    xor ebx, ebx
+.pt_tool:
+    cmp ebx, 5
+    jae .pt_tools_done
+    mov eax, ebx
+    imul eax, eax, PT_TOOL_ST
+    add eax, PT_TOOL_X0
+    mov [pt_sx], eax
+    movzx ecx, byte [paint_tool]
+    cmp ebx, ecx
+    jne .pt_tnosel
+    ; selected: 2px accent border (accent box under the button face)
+    mov eax, [pt_sx]
+    sub eax, 2
+    push dword 0x0038BDF8
+    push dword PT_TOOL_SZ + 4
+    push dword PT_TOOL_SZ + 4
+    push dword PT_TOOL_Y - 2
+    push eax
+    push dword [paint_bh]
+    push dword [paint_bw]
+    push dword [paint_buf]
+    call fill_rect
+    add esp, 32
+.pt_tnosel:
+    push dword 0x00334155
+    push dword PT_TOOL_SZ
+    push dword PT_TOOL_SZ
+    push dword PT_TOOL_Y
+    push dword [pt_sx]
+    push dword [paint_bh]
+    push dword [paint_bw]
+    push dword [paint_buf]
+    call fill_rect
+    add esp, 32
+    ; letter centred
+    lea eax, [s_pt_tool + ebx*2]
+    mov [pt_str], eax
+    push dword [pt_str]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, PT_TOOL_SZ
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, [pt_sx]
+    push dword [pt_str]
+    push dword 0x00E5E7EB
+    push dword 9
+    push ecx
+    push dword [paint_bh]
+    push dword [paint_bw]
+    push dword [paint_buf]
+    push dword font_ui
+    call draw_text
+    add esp, 32
+    inc ebx
+    jmp .pt_tool
+.pt_tools_done:
     pop edi
     pop esi
     pop ebx
     pop ebp
     ret
 
-; app_paint_tick(EDI=window): drag-paint a brush dot when LMB held on canvas
+; app_paint_tick(EDI=window): stroke engine, runs every main-loop
+; iteration.  Preserves EBX/ESI/EDI (paint_wake keeps EDI = window).
 app_paint_tick:
     push ebp
     mov ebp, esp
-    sub esp, 16
+    push ebx
+    push esi
+    push edi
+    cmp byte [pt_down], 0
+    je .ptk_done
     cmp byte [mouse_lbtn], 0
-    jne .pt_t1
-    jmp .pt_tdone
-.pt_t1:
+    je .ptk_release               ; LMB released: stroke ends
+    ; current mouse position in content coordinates
     mov eax, [mouse_x]
     sub eax, [edi + W_X]
-    mov [ebp-4], eax              ; lx
+    mov [pt_mx], eax
     mov eax, [mouse_y]
     sub eax, [edi + W_Y]
     sub eax, TITLE_H
-    mov [ebp-8], eax              ; ly
-    cmp dword [ebp-8], PAINT_TB_H
-    jl .pt_tdone
-    mov eax, [paint_bh]
-    cmp dword [ebp-8], eax
-    jge .pt_tdone
-    cmp dword [ebp-4], 0
-    jl .pt_tdone
+    mov [pt_my], eax
+    ; bounds: must be inside the canvas
+    cmp dword [pt_mx], 0
+    jl .ptk_done
     mov eax, [paint_bw]
-    cmp dword [ebp-4], eax
-    jge .pt_tdone
-    ; brush 6x6 centred
-    mov eax, [ebp-8]
-    sub eax, 3
-    mov [ebp-12], eax
-    mov eax, [ebp-4]
-    sub eax, 3
-    mov [ebp-16], eax
-    push dword [paint_color]
-    push dword 6
-    push dword 6
-    push dword [ebp-12]
-    push dword [ebp-16]
-    push dword [paint_bh]
-    push dword [paint_bw]
-    push dword [paint_buf]
-    call fill_rect
-    add esp, 32
+    cmp dword [pt_mx], eax
+    jge .ptk_done
+    cmp dword [pt_my], PAINT_TB_H
+    jl .ptk_done
+    mov eax, [paint_bh]
+    cmp dword [pt_my], eax
+    jge .ptk_done
+    ; skip when the mouse has not moved since the last drawn point
+    mov eax, [pt_mx]
+    cmp eax, [pt_lx]
+    jne .ptk_draw
+    mov eax, [pt_my]
+    cmp eax, [pt_ly]
+    je .ptk_done
+.ptk_draw:
+    movzx eax, byte [paint_tool]
+    cmp eax, 4
+    je .ptk_done                   ; fill: nothing happens while dragging
+    cmp eax, 2
+    jae .ptk_geo                   ; line (2) / rect (3): preview over the snapshot
+    ; --- pencil (0) / eraser (1): interpolate from the previous point ---
+    cli                         ; same atomic arg-handoff guard as .ptk_geo
+    mov dword [pt_hbr], 6
+    cmp eax, 1
+    jne .ptk_pe_col
+    mov eax, PT_CANVAS
+    jmp .ptk_pe_set
+.ptk_pe_col:
+    mov eax, [paint_color]
+.ptk_pe_set:
+    mov [pt_hcol], eax
+    mov eax, [pt_px]
+    mov [pt_hx0], eax
+    mov eax, [pt_py]
+    mov [pt_hy0], eax
+    mov eax, [pt_mx]
+    mov [pt_hx1], eax
+    mov eax, [pt_my]
+    mov [pt_hy1], eax
+    call pt_hline
+    sti
+    mov eax, [pt_mx]
+    mov [pt_px], eax
+    mov eax, [pt_my]
+    mov [pt_py], eax
+    mov eax, [pt_mx]
+    mov [pt_lx], eax
+    mov eax, [pt_my]
+    mov [pt_ly], eax
     mov byte [paint_dirty], 1
-.pt_tdone:
-    mov esp, ebp
+    jmp .ptk_done
+.ptk_geo:
+    call pt_restore                ; canvas = pre-stroke snapshot
+    ; cli around the arg handoff: an intermittent corruption was observed
+    ; between writing the pt_h* args and pt_hline reading them (the debug
+    ; build with extra `out` instructions "fixed" it by shifting timing).
+    ; The window is ~10 instructions + the pt_hline/pt_rect2 call (~1-4 us),
+    ; so blocking IRQs here is cheap and makes the handoff atomic.
+    cli
+    mov dword [pt_hbr], 2
+    mov eax, [paint_color]
+    mov [pt_hcol], eax
+    mov eax, [pt_stx]
+    mov [pt_hx0], eax
+    mov eax, [pt_sty]
+    mov [pt_hy0], eax
+    mov eax, [pt_mx]
+    mov [pt_hx1], eax
+    mov eax, [pt_my]
+    mov [pt_hy1], eax
+    cmp byte [paint_tool], 3
+    je .ptk_rect
+    call pt_hline
+    jmp .ptk_geo_done
+.ptk_rect:
+    call pt_rect2
+.ptk_geo_done:
+    sti
+    mov eax, [pt_mx]
+    mov [pt_lx], eax
+    mov eax, [pt_my]
+    mov [pt_ly], eax
+    mov byte [paint_dirty], 1
+    jmp .ptk_done
+.ptk_release:
+    mov byte [pt_down], 0
+.ptk_done:
+    pop edi
+    pop esi
+    pop ebx
     pop ebp
     ret
 
-; app_paint_click(): handle toolbar clicks (uses click_lx/click_ly)
+; app_paint_click(): handle toolbar + canvas clicks (click_lx/click_ly are
+; window-content coordinates; toolbar = y < PAINT_TB_H)
 app_paint_click:
     push ebp
     mov ebp, esp
@@ -993,12 +1489,12 @@ app_paint_click:
     push esi
     push edi
     cmp dword [click_ly], PAINT_TB_H
-    jae .ptc_done                 ; canvas click -> drag handles it
-    ; swatches
+    jae .ptc_canvas
+    ; ---------- toolbar: swatches ----------
     xor ebx, ebx
 .ptc_sw:
     cmp ebx, 12
-    jae .ptc_clear
+    jae .ptc_btns
     mov eax, ebx
     imul eax, eax, 30
     add eax, 8
@@ -1008,9 +1504,9 @@ app_paint_click:
     cmp ecx, 26
     jge .ptc_swnext
     mov ecx, [click_ly]
-    sub ecx, 7
+    sub ecx, PT_BTN_Y
     jl .ptc_swnext
-    cmp ecx, 26
+    cmp ecx, PT_BTN_H
     jge .ptc_swnext
     mov byte [paint_sel], bl
     mov eax, ebx
@@ -1024,19 +1520,21 @@ app_paint_click:
 .ptc_swnext:
     inc ebx
     jmp .ptc_sw
-.ptc_clear:
+    ; ---------- toolbar: CLR (undoable) ----------
+.ptc_btns:
     mov ecx, [click_lx]
-    sub ecx, 368
-    jl .ptc_done
-    cmp ecx, 64
-    jge .ptc_done
+    sub ecx, PT_CLR_X
+    jl .ptc_undo
+    cmp ecx, PT_CLR_W
+    jge .ptc_undo
     mov ecx, [click_ly]
-    sub ecx, 7
-    jl .ptc_done
-    cmp ecx, 26
-    jge .ptc_done
-    ; clear canvas (white below toolbar)
-    push dword 0x00F8FAFC
+    sub ecx, PT_BTN_Y
+    jl .ptc_tools
+    cmp ecx, PT_BTN_H
+    jge .ptc_tools
+    call pt_snapshot
+    mov byte [undo_valid], 1
+    push dword PT_CANVAS
     mov eax, [paint_bh]
     sub eax, PAINT_TB_H
     push eax
@@ -1049,6 +1547,96 @@ app_paint_click:
     call fill_rect
     add esp, 32
     mov byte [paint_dirty], 1
+    jmp .ptc_done
+    ; ---------- toolbar: UNDO ----------
+.ptc_undo:
+    mov ecx, [click_lx]
+    sub ecx, PT_UND_X
+    jl .ptc_tools
+    cmp ecx, PT_UND_W
+    jge .ptc_tools
+    mov ecx, [click_ly]
+    sub ecx, PT_BTN_Y
+    jl .ptc_tools
+    cmp ecx, PT_BTN_H
+    jge .ptc_tools
+    cmp byte [undo_valid], 0
+    je .ptc_done
+    call pt_restore
+    call app_paint_toolbar          ; refresh selection highlights
+    mov byte [undo_valid], 0
+    mov byte [paint_dirty], 1
+    jmp .ptc_done
+    ; ---------- toolbar: tool buttons P/E/L/R/F ----------
+.ptc_tools:
+    mov ecx, [click_lx]
+    sub ecx, PT_TOOL_X0
+    jl .ptc_done
+    cmp ecx, 5 * PT_TOOL_ST
+    jge .ptc_done
+    mov eax, ecx
+    xor edx, edx
+    mov ecx, PT_TOOL_ST
+    div ecx                         ; eax = index, edx = offset within cell
+    cmp edx, PT_TOOL_SZ
+    jae .ptc_done                   ; gap between buttons
+    mov byte [paint_tool], al
+    call app_paint_toolbar
+    mov byte [paint_dirty], 1
+    jmp .ptc_done
+    ; ---------- canvas ----------
+.ptc_canvas:
+    movzx eax, byte [paint_tool]
+    cmp eax, 4
+    je .ptc_fill
+    ; stroke tools (pencil/eraser/line/rect): snapshot + begin stroke
+    call pt_snapshot
+    mov byte [undo_valid], 1
+    mov byte [pt_down], 1
+    mov eax, [click_lx]
+    mov [pt_px], eax
+    mov [pt_stx], eax
+    mov [pt_lx], eax
+    mov eax, [click_ly]
+    mov [pt_py], eax
+    mov [pt_sty], eax
+    mov [pt_ly], eax
+    ; initial mark at the click point
+    mov eax, [click_lx]
+    mov [pt_hx0], eax
+    mov [pt_hx1], eax
+    mov eax, [click_ly]
+    mov [pt_hy0], eax
+    mov [pt_hy1], eax
+    cmp byte [paint_tool], 2
+    jae .ptc_init_thin
+    mov dword [pt_hbr], 6           ; pencil/eraser: fat brush
+    cmp byte [paint_tool], 1
+    jne .ptc_init_col
+    mov eax, PT_CANVAS              ; eraser paints the canvas white
+    jmp .ptc_init_setcol
+.ptc_init_col:
+    mov eax, [paint_color]
+.ptc_init_setcol:
+    mov [pt_hcol], eax
+    call pt_hline
+    mov byte [paint_dirty], 1
+    jmp .ptc_done
+.ptc_init_thin:
+    mov dword [pt_hbr], 2           ; line: 2px; rect: degenerate box = dot
+    mov eax, [paint_color]
+    mov [pt_hcol], eax
+    call pt_hline
+    mov byte [paint_dirty], 1
+    jmp .ptc_done
+.ptc_fill:
+    call pt_snapshot
+    mov byte [undo_valid], 1
+    mov eax, [click_lx]
+    mov ecx, [click_ly]
+    call pt_fill
+    mov byte [paint_dirty], 1
+    jmp .ptc_done
 .ptc_done:
     pop edi
     pop esi
@@ -1057,6 +1645,12 @@ app_paint_click:
     ret
 
 s_paint_clr: db "CLR", 0
+s_paint_und: db "UNDO", 0
+s_pt_tool:   db "P", 0
+             db "E", 0
+             db "L", 0
+             db "R", 0
+             db "F", 0
 
 ; =====================================================================
 ;  DEMOS app - animated scenes: starfield / plasma / bouncing balls
