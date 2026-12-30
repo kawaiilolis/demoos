@@ -827,10 +827,19 @@ pt_ly        dd 0
 pt_stx       dd 0                   ; stroke start (line/rect preview anchor)
 pt_sty       dd 0
 undo_valid   db 0                   ; UNDO_BASE holds a restorable snapshot
+undo_shown   db 0                   ; undo_valid the toolbar UNDO label shows
 pt_qh        dd 0                   ; flood queue head/tail
 pt_qt        dd 0
-pt_fx        dd 0                   ; flood-fill current cell
+pt_fx        dd 0                   ; flood span left / row y
 pt_fy        dd 0
+pt_fx1       dd 0                   ; flood span right
+pt_ftarget   dd 0                   ; flood target colour
+pt_fpaint    dd 0                   ; flood paint colour
+pt_runl      dd 0                   ; scanline scratch
+pt_runr      dd 0
+pt_scany     dd 0
+pt_scanx     dd 0
+pt_rowbase   dd 0
 pt_mx        dd 0                   ; tick: current mouse (content coords)
 pt_my        dd 0
 pt_str       dd 0                   ; scratch: string pointer
@@ -861,8 +870,8 @@ paint_palette:
 
 ; ---------------------------------------------------------------------
 ;  pt_snapshot / pt_restore: copy the whole 640x400 canvas between
-;  paint_buf and UNDO_BASE (rep movsd, 64000 dwords).  Callers must
-;  preserve ESI/EDI (both do - they push them).
+;  paint_buf and UNDO_BASE (rep movsd, 640*400 = 256000 dwords).  Callers
+;  must preserve ESI/EDI (they push them before calling).
 ; ---------------------------------------------------------------------
 pt_snapshot:
     mov esi, [paint_buf]
@@ -887,38 +896,38 @@ pt_restore:
 ;  Clobbers EAX/ECX/EDX/ESI/EDI (callers push them).
 ; ---------------------------------------------------------------------
 pt_hline:
+    ; dx SIGNED (a line may run right->left / bottom->top; storing |dx| made
+    ; such strokes mirror or fall off the canvas)
     mov eax, [pt_hx1]
     sub eax, [pt_hx0]
-    jns .ph1d
+    mov [pt_hdx], eax
+    test eax, eax
+    jns .ph1adx
     neg eax
-.ph1d:
-    mov [pt_hdx], eax            ; store UNCONDITIONALLY - a jns that skips
-.ph1:                            ; the store left pt_hdx stale (n=1 dots)
+.ph1adx:
+    mov ecx, eax                    ; |dx|
     mov eax, [pt_hy1]
     sub eax, [pt_hy0]
-    jns .ph2d
-    neg eax
-.ph2d:
     mov [pt_hdy], eax
-.ph2:
-    mov eax, [pt_hdx]
-    cmp eax, [pt_hdy]
-    jae .ph3
-    mov eax, [pt_hdy]
-.ph3:
-    inc eax
-    mov [pt_hn], eax                ; n = max(dx,dy) + 1 steps
-    mov eax, [pt_hdx]               ; inc_x = dx<<16 / n
+    test eax, eax
+    jns .ph1ady
+    neg eax
+.ph1ady:
+    cmp ecx, eax                    ; n = max(|dx|,|dy|) + 1
+    jae .ph1an
+    mov ecx, eax
+.ph1an:
+    inc ecx
+    mov [pt_hn], ecx
+    mov eax, [pt_hdx]               ; inc_x = (dx<<16) / n  (SIGNED)
     shl eax, 16
-    xor edx, edx
-    mov ecx, [pt_hn]
-    div ecx
+    cdq
+    idiv ecx
     mov [pt_hincx], eax
-    mov eax, [pt_hdy]               ; inc_y = dy<<16 / n
+    mov eax, [pt_hdy]               ; inc_y = (dy<<16) / n  (SIGNED)
     shl eax, 16
-    xor edx, edx
-    mov ecx, [pt_hn]
-    div ecx
+    cdq
+    idiv ecx
     mov [pt_hincy], eax
     mov eax, [pt_hx0]
     shl eax, 16
@@ -1040,14 +1049,20 @@ pt_rect2:
     ret
 
 ; ---------------------------------------------------------------------
-;  pt_fill: BFS flood fill from (EAX=x, ECX=y) with paint_color over the
-;  target-coloured region.  Queue lives at FLOODQ_BASE (256K packed
-;  x|y<<16 entries); a cell is coloured when enqueued, so each cell is
-;  visited once and the queue can never overflow.  The toolbar strip is
-;  protected.  Clobbers EAX/ECX/EDX/EBX/ESI/EDI (caller pushes them);
-;  EBX holds the target colour across pt_enq calls.
+;  pt_fill: SCANLINE flood fill from (EAX=x, ECX=y) with paint_color over
+;  the target-coloured region.  Whole horizontal runs are painted and
+;  queued at once: FLOODQ_BASE holds packed spans
+;  x0 | x1<<10 | y<<20 (x0/x1 < 640, y < 400), so a full 640x400 canvas
+;  only needs a few hundred queue entries and the fill is several times
+;  faster than the per-pixel BFS it replaces (which froze the UI ~0.6s
+;  on a full canvas).  A run is painted when queued, so no cell is
+;  visited twice.  The toolbar strip (y < PAINT_TB_H) is protected.
+;  Clobbers EAX/ECX/EDX/EBX/ESI/EDI.
 ; ---------------------------------------------------------------------
 pt_fill:
+    push ebx
+    push esi
+    push edi
     cmp ecx, PAINT_TB_H
     jb .pf_ret                      ; toolbar: refuse
     cmp eax, [paint_bw]
@@ -1060,88 +1075,162 @@ pt_fill:
     shl edx, 2
     add edx, [paint_buf]
     mov ebx, [edx]                  ; target colour
-    cmp ebx, [paint_color]
+    mov esi, [paint_color]
+    cmp ebx, esi
     je .pf_ret                      ; already the paint colour
-    mov esi, [paint_color]          ; colour the seed now (no mem->mem mov)
-    mov [edx], esi
-    mov esi, ecx
-    shl esi, 16
-    or  esi, eax                    ; packed seed
-    mov edi, [pt_qt]
-    and edi, 0x3FFFF
-    mov [FLOODQ_BASE + edi*4], esi
-    inc edi
-    and edi, 0x3FFFF
-    mov [pt_qt], edi
+    mov [pt_ftarget], ebx
+    mov [pt_fpaint], esi
+    mov [pt_fy], ecx
+    ; ---- seed row: extend left / right, paint it, queue the span ----
+    mov edi, ecx
+    imul edi, [paint_bw]
+    shl edi, 2
+    add edi, [paint_buf]            ; row base
+    mov [pt_fx], eax
+.pf_l:
+    mov ecx, [pt_fx]
+    test ecx, ecx
+    jz .pf_l_done
+    cmp [edi + ecx*4 - 4], ebx
+    jne .pf_l_done
+    dec ecx
+    mov [pt_fx], ecx
+    jmp .pf_l
+.pf_l_done:
+    mov eax, [pt_fx]
+.pf_r:
+    inc eax
+    cmp eax, [paint_bw]
+    jae .pf_r_done
+    cmp [edi + eax*4], ebx
+    je .pf_r
+.pf_r_done:
+    dec eax
+    mov [pt_fx1], eax
+    ; paint the seed span
+    mov edx, [pt_fx]
+    lea edi, [edi + edx*4]
+    mov ecx, eax
+    sub ecx, edx
+    inc ecx
+    mov eax, [pt_fpaint]
+    rep stosd
+    ; queue starts empty: push the seed span
     mov dword [pt_qh], 0
+    mov dword [pt_qt], 1
+    mov eax, [pt_fx]
+    mov ecx, [pt_fx1]
+    shl ecx, 10
+    or  eax, ecx
+    mov ecx, [pt_fy]
+    shl ecx, 20
+    or  eax, ecx
+    mov [FLOODQ_BASE], eax
+    ; ---- main loop: pop a span, scan the rows above and below it ----
 .pf_loop:
     mov eax, [pt_qh]
     cmp eax, [pt_qt]
     jae .pf_ret
-    mov esi, [FLOODQ_BASE + eax*4]
-    inc eax
-    and eax, 0x3FFFF
-    mov [pt_qh], eax
-    mov edi, esi
-    and edi, 0xFFFF                 ; x
-    shr esi, 16                     ; y
-    mov [pt_fx], edi
-    mov [pt_fy], esi
-    ; left neighbour
-    mov ecx, [pt_fx]
-    test ecx, ecx
-    jz .pf_nr2
+    mov edx, [FLOODQ_BASE + eax*4]
+    inc dword [pt_qh]
+    mov ecx, edx
+    and ecx, 0x3FF                  ; x0
+    mov [pt_fx], ecx
+    mov ecx, edx
+    shr ecx, 10
+    and ecx, 0x3FF                  ; x1
+    mov [pt_fx1], ecx
+    shr edx, 20                     ; y
+    mov [pt_fy], edx
+    ; row above (y-1): skipped when it would reach the toolbar
+    mov ecx, edx
     dec ecx
-    mov edx, [pt_fy]
-    call pt_enq
-.pf_nr2:
-    mov ecx, [pt_fx]
+    cmp ecx, PAINT_TB_H
+    jb .pf_above_done               ; unsigned: also catches y == 0
+    call pf_scan_row
+.pf_above_done:
+    mov ecx, [pt_fy]
     inc ecx
-    cmp ecx, [paint_bw]
-    jae .pf_nr3
-    mov edx, [pt_fy]
-    call pt_enq
-.pf_nr3:
-    mov edx, [pt_fy]
-    dec edx
-    cmp edx, PAINT_TB_H
-    jb .pf_nr4
-    mov ecx, [pt_fx]
-    call pt_enq
-.pf_nr4:
-    mov edx, [pt_fy]
-    inc edx
-    cmp edx, [paint_bh]
+    cmp ecx, [paint_bh]
     jae .pf_loop
-    mov ecx, [pt_fx]
-    call pt_enq
+    call pf_scan_row
     jmp .pf_loop
 .pf_ret:
+    pop edi
+    pop esi
+    pop ebx
     ret
 
-; pt_enq: colour+queue neighbour (ECX=nx, EDX=ny) when it matches the
-; target in EBX.  Clobbers EAX/ESI/EDI only.
-pt_enq:
-    mov eax, [paint_bw]
-    imul eax, edx
-    add eax, ecx
+; pf_scan_row: ECX = row y.  Scan x in [pt_fx .. pt_fx1]; every run of
+; target colour (EBX) is extended over its whole length, painted and
+; queued as a span.  Preserves EBX; clobbers EAX/ECX/EDX/ESI/EDI.
+pf_scan_row:
+    mov [pt_scany], ecx
+    mov eax, ecx
+    imul eax, [paint_bw]
     shl eax, 2
     add eax, [paint_buf]
-    mov esi, [eax]
-    cmp esi, ebx
-    jne .pe_ret
-    mov esi, [paint_color]          ; no mem->mem mov on x86
-    mov [eax], esi
-    mov esi, edx
-    shl esi, 16
-    or  esi, ecx
-    mov edi, [pt_qt]
-    and edi, 0x3FFFF
-    mov [FLOODQ_BASE + edi*4], esi
-    inc edi
-    and edi, 0x3FFFF
-    mov [pt_qt], edi
-.pe_ret:
+    mov [pt_rowbase], eax
+    mov eax, [pt_fx]
+    mov [pt_scanx], eax
+.sr_loop:
+    mov ecx, [pt_scanx]
+    cmp ecx, [pt_fx1]
+    ja .sr_done
+    mov esi, [pt_rowbase]
+    cmp [esi + ecx*4], ebx
+    je .sr_run
+    inc ecx
+    mov [pt_scanx], ecx
+    jmp .sr_loop
+.sr_run:
+    ; extend left from x
+    mov edx, ecx
+.sr_l:
+    test edx, edx
+    jz .sr_l_done
+    cmp [esi + edx*4 - 4], ebx
+    jne .sr_l_done
+    dec edx
+    jmp .sr_l
+.sr_l_done:
+    mov [pt_runl], edx
+    ; extend right from x
+    mov eax, ecx
+.sr_r:
+    inc eax
+    cmp eax, [paint_bw]
+    jae .sr_r_done
+    cmp [esi + eax*4], ebx
+    je .sr_r
+.sr_r_done:
+    dec eax
+    mov [pt_runr], eax
+    ; paint the run
+    mov ecx, eax
+    sub ecx, edx
+    inc ecx
+    lea edi, [esi + edx*4]
+    mov eax, [pt_fpaint]
+    rep stosd
+    ; queue the span: x0 | x1<<10 | y<<20
+    mov eax, [pt_runl]
+    mov ecx, [pt_runr]
+    shl ecx, 10
+    or  eax, ecx
+    mov ecx, [pt_scany]
+    shl ecx, 20
+    or  eax, ecx
+    mov ecx, [pt_qt]
+    mov [FLOODQ_BASE + ecx*4], eax
+    inc ecx
+    mov [pt_qt], ecx
+    ; continue scanning right after this run
+    mov eax, [pt_runr]
+    inc eax
+    mov [pt_scanx], eax
+    jmp .sr_loop
+.sr_done:
     ret
 
 ; app_paint(buf, bw, bh): initial render (white canvas + toolbar)
@@ -1149,6 +1238,7 @@ app_paint:
     push ebp
     mov ebp, esp
     mov byte [undo_valid], 0        ; fresh canvas: no undo history
+    mov byte [undo_shown], 0        ; toolbar UNDO label already matches
     mov eax, [ebp+8]
     mov [paint_buf], eax
     mov eax, [ebp+12]
@@ -1630,6 +1720,16 @@ app_paint_click:
     mov byte [paint_dirty], 1
     jmp .ptc_done
 .ptc_fill:
+    ; clicking a pixel that already is the paint colour is a no-op: don't
+    ; arm UNDO for it (nothing would change)
+    mov eax, [click_ly]
+    imul eax, [paint_bw]
+    add eax, [click_lx]
+    shl eax, 2
+    add eax, [paint_buf]
+    mov eax, [eax]
+    cmp eax, [paint_color]
+    je .ptc_done
     call pt_snapshot
     mov byte [undo_valid], 1
     mov eax, [click_lx]

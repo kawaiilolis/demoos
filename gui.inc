@@ -2986,6 +2986,10 @@ soft_restart:
     mov byte [paint_sel], 0
     mov dword [paint_color], 0x00111827
     mov byte [paint_dirty], 0
+    mov dword [paint_tool], 0       ; Paint v2: back to pencil, no live stroke,
+    mov byte [pt_down], 0           ; no snapshots
+    mov byte [undo_valid], 0
+    mov byte [undo_shown], 0
     call term_reset
     mov dword [settings_sel], 0
     ; clear window table
@@ -4079,7 +4083,41 @@ paint_wake:
     cmp byte [paint_dirty], 0
     je .pw_done
     mov byte [paint_dirty], 0
-    call blit_win_content
+    ; keep the UNDO button label in sync with undo_valid (armed by a stroke,
+    ; CLR or fill, disarmed by undo)
+    mov al, [undo_valid]
+    cmp al, [undo_shown]
+    je .pw_und_ok
+    mov [undo_shown], al
+    call app_paint_toolbar
+.pw_und_ok:
+    ; the window may be covered by another window / the start menu / a
+    ; context menu: only blit straight to the LFB when it is really on top,
+    ; otherwise let the compositor layer it (a direct blit painted over the
+    ; window above - "drawing through" it).
+    call anim_top_ok             ; EDI = window, EBX = slot
+    test eax, eax
+    jz .pw_dmg
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
+    push dword 0
+    call blit_win_part
+    add esp, 16
+    jmp .pw_done
+.pw_dmg:
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
+    push dword 0
+    call damage_win_part
+    add esp, 16
     jmp .pw_done
 .pw_next:
     inc ebx

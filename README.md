@@ -52,7 +52,11 @@ Cửa sổ dòng lệnh 60x20, gõ bằng bàn phím thật. Hỗ trợ Backspac
 
 ### 🎨 Paint
 
-Vẽ bằng chuột! Bảng màu 12 màu + nút CLR (xoá), nét vẽ 6x6, chọn màu là vẽ ngay. Kéo chuột = vẽ.
+Vẽ bằng chuột trên khung 640x400, thanh công cụ 40px ở trên cùng:
+
+- **12 màu** + nút **CLR** (xoá trắng, có thể hoàn tác) + nút **UNDO** (hoàn tác 1 bước: nét vẽ, đường, khung, tô màu, CLR; chữ UNDO mờ khi chưa có gì để hoàn tác).
+- **5 công cụ**: `P` bút chì (nét 6px), `E` tẩy (nét 6px), `L` đường thẳng (2px), `R` khung chữ nhật (2px, chỉ viền), `F` tô màu vùng kín (flood fill, quét theo dòng nên tô kín cả khung hình chỉ ~0.2s). Nút đang chọn có viền xanh.
+- Kéo chuột để vẽ; với `L`/`R` có xem trước ngay khi kéo (vẽ được mọi hướng), thả chuột là chốt. Màu/đường/khung không bao giờ tràn vào thanh công cụ.
 
 ### 🎵 Music
 
