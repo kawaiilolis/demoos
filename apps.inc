@@ -29,6 +29,8 @@ render_window:
     je .rw_cal
     cmp eax, APP_SNAKE
     je .rw_snake
+    cmp eax, APP_TMGR
+    je .rw_tmgr
     jmp .rw_placeholder
 .rw_term:
     push dword [ebp+16]
@@ -91,6 +93,13 @@ render_window:
     push dword [ebp+12]
     push dword [ebp+8]
     call app_snake
+    add esp, 12
+    jmp .rw_done
+.rw_tmgr:
+    push dword [ebp+16]
+    push dword [ebp+12]
+    push dword [ebp+8]
+    call app_tmgr
     add esp, 12
     jmp .rw_done
 .rw_placeholder:
@@ -641,6 +650,413 @@ app_snake_anim:
     pop ebp
     ret
 
+; =====================================================================
+;  Task Manager (APP_TMGR) - "real OS" feature (v2.2).
+;  Two animated meters (CPU / Memory, triangle-wave pseudo load updated
+;  every 4th tick) + a process list: 3 fixed system processes on top,
+;  then every open window in win_table slot order.  Click a row to
+;  select it, then End Task closes that window.  System processes and
+;  Task Manager itself cannot be killed.
+; =====================================================================
+TMG_ROW_Y0   equ 152
+TMG_ROW_H    equ 24
+TMG_ROW_X    equ 16
+TMG_ROW_W    equ 608
+TMG_SYS_N    equ 3
+TMG_BTN_X    equ 496
+TMG_BTN_Y    equ 370
+TMG_BTN_W    equ 128
+TMG_BTN_H    equ 26
+
+tmgr_sel      dd -1               ; selected row (-1 = none)
+tmgr_ctr      dd 0                ; animation tick counter
+tmgr_cpu      dd 12               ; current fake CPU %
+tmgr_mem      dd 38               ; current fake memory %
+tmgr_f        dd 0                ; scratch: total rows (3 + open windows)
+tmgr_g        dd 0                ; scratch: bool
+tmgr_i2       dd 0                ; scratch: button colour
+tmgr_w        dd 0                ; scratch: text / bar width
+tmgr_x        dd 0                ; scratch: x coord
+tmgr_y        dd 0                ; scratch: row y
+tmgr_ty       dd 0                ; scratch: text y
+tmgr_a        dd 0                ; buf
+tmgr_b        dd 0                ; bw
+tmgr_c        dd 0                ; bh
+tmgr_lbl      dd 0                ; scratch: name string ptr
+tmgr_lbl2     dd 0                ; scratch: memory string ptr
+tmgr_nbuf     times 12 db 0
+tmgr_sysmem   dd 1204, 868, 312
+s_tm_sysnames dd s_tm_sys, s_tm_desk, s_tm_input
+
+; tmgr_count_wins: tmgr_f = TMG_SYS_N + number of open windows.
+; Uses EDX (NOT EDI): callers like app_tmgr_click are called from
+; handle_input with EDI = the clicked window struct and must keep it.
+tmgr_count_wins:
+    push ebx
+    push esi
+    xor ebx, ebx
+    xor esi, esi
+.tc_w:
+    cmp esi, MAX_WIN
+    jae .tc_wd
+    mov edx, esi
+    imul edx, edx, W_SIZE
+    add edx, win_table
+    cmp byte [edx + W_OPEN], 0
+    je .tc_wn
+    inc ebx
+.tc_wn:
+    inc esi
+    jmp .tc_w
+.tc_wd:
+    add ebx, TMG_SYS_N
+    mov [tmgr_f], ebx
+    pop esi
+    pop ebx
+    ret
+
+; tmgr_find_win: ECX = k-th open window (0-based) -> EDI = struct, 0 if none
+tmgr_find_win:
+    push ebx
+    push esi
+    xor esi, esi
+    xor ebx, ebx
+.tf_w:
+    cmp esi, MAX_WIN
+    jae .tf_none
+    mov edi, esi
+    imul edi, edi, W_SIZE
+    add edi, win_table
+    cmp byte [edi + W_OPEN], 0
+    je .tf_n
+    cmp ebx, ecx
+    je .tf_ok
+    inc ebx
+.tf_n:
+    inc esi
+    jmp .tf_w
+.tf_none:
+    xor edi, edi
+    pop esi
+    pop ebx
+    ret
+.tf_ok:
+    pop esi
+    pop ebx
+    ret
+
+; tmgr_itoa: EAX = 0..99999 -> decimal string in tmgr_nbuf; EAX = pointer
+tmgr_itoa:
+    mov edi, tmgr_nbuf + 10
+    mov byte [edi], 0
+    dec edi
+    mov ecx, 10
+.ti_l:
+    xor edx, edx
+    div ecx
+    add dl, '0'
+    mov [edi], dl
+    dec edi
+    test eax, eax
+    jnz .ti_l
+    inc edi
+    mov eax, edi
+    ret
+
+; app_tmgr(buf, bw, bh)
+app_tmgr:
+    push ebp
+    mov ebp, esp
+    push ebx
+    push esi
+    push edi
+    mov eax, [ebp+8]
+    mov [tmgr_a], eax
+    mov eax, [ebp+12]
+    mov [tmgr_b], eax
+    mov eax, [ebp+16]
+    mov [tmgr_c], eax
+    call tmgr_count_wins
+    ; background
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 0, 0, [tmgr_b], [tmgr_c], 0x0F172A
+    ; ---- CPU meter ----
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 16, 14, 296, 96, 0x16233F
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 16, 14, 3, 96, 0x38BDF8
+    mov dword [tmgr_lbl], s_tm_cpu
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 30, 24, 0x9FB4D6, [tmgr_lbl]
+    mov eax, [tmgr_cpu]
+    call tmgr_itoa
+    mov [tmgr_lbl], eax
+    push dword [tmgr_lbl]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov [tmgr_w], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 224, 18, 0xF8FAFC, [tmgr_lbl]
+    mov eax, [tmgr_w]
+    add eax, 228
+    mov [tmgr_x], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], [tmgr_x], 18, 0x9FB4D6, s_tm_pct
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 30, 66, 268, 16, 0x0A1428
+    mov eax, [tmgr_cpu]
+    imul eax, eax, 268
+    mov ecx, 100
+    xor edx, edx
+    div ecx
+    test eax, eax
+    jz .tmg_cpb
+    mov [tmgr_w], eax
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 30, 66, [tmgr_w], 16, 0x38BDF8
+.tmg_cpb:
+    ; ---- MEM meter ----
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 328, 14, 296, 96, 0x16233F
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 328, 14, 3, 96, 0x4CAF50
+    mov dword [tmgr_lbl], s_tm_mem
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 342, 24, 0x9FB4D6, [tmgr_lbl]
+    mov eax, [tmgr_mem]
+    call tmgr_itoa
+    mov [tmgr_lbl], eax
+    push dword [tmgr_lbl]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov [tmgr_w], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 536, 18, 0xF8FAFC, [tmgr_lbl]
+    mov eax, [tmgr_w]
+    add eax, 540
+    mov [tmgr_x], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], [tmgr_x], 18, 0x9FB4D6, s_tm_pct
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 342, 66, 268, 16, 0x0A1428
+    mov eax, [tmgr_mem]
+    imul eax, eax, 268
+    mov ecx, 100
+    xor edx, edx
+    div ecx
+    test eax, eax
+    jz .tmg_mpb
+    mov [tmgr_w], eax
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 342, 66, [tmgr_w], 16, 0x4CAF50
+.tmg_mpb:
+    ; ---- list header ----
+    mov dword [tmgr_lbl], s_tm_col_name
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 28, 124, 0x6B7C99, [tmgr_lbl]
+    mov dword [tmgr_lbl], s_tm_col_stat
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 330, 124, 0x6B7C99, [tmgr_lbl]
+    mov dword [tmgr_lbl], s_tm_col_mem
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 488, 124, 0x6B7C99, [tmgr_lbl]
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], 16, 146, 608, 1, 0x2E3D5A
+    ; ---- rows ----
+    xor ebx, ebx
+.tmg_row:
+    cmp ebx, [tmgr_f]
+    jae .tmg_rows_done
+    mov eax, ebx
+    imul eax, eax, TMG_ROW_H
+    add eax, TMG_ROW_Y0
+    mov [tmgr_y], eax
+    cmp ebx, [tmgr_sel]
+    jne .tmg_nohl
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], TMG_ROW_X, [tmgr_y], TMG_ROW_W, TMG_ROW_H, 0x223558
+.tmg_nohl:
+    cmp ebx, TMG_SYS_N
+    jae .tmg_wrow
+    ; system row: name + fixed memory value
+    mov eax, ebx
+    shl eax, 2
+    add eax, s_tm_sysnames
+    mov eax, [eax]
+    mov [tmgr_lbl], eax
+    mov eax, ebx
+    shl eax, 2
+    add eax, tmgr_sysmem
+    mov eax, [eax]
+    call tmgr_itoa
+    mov [tmgr_lbl2], eax
+    mov eax, [tmgr_y]
+    add eax, 4
+    mov [tmgr_ty], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 28, [tmgr_ty], 0x9FB4D6, [tmgr_lbl]
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 330, [tmgr_ty], 0x4CAF50, s_tm_run
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 488, [tmgr_ty], 0x9FB4D6, [tmgr_lbl2]
+    jmp .tmg_row_next
+.tmg_wrow:
+    mov eax, ebx
+    sub eax, TMG_SYS_N
+    mov ecx, eax
+    call tmgr_find_win
+    test edi, edi
+    jz .tmg_row_next
+    movzx eax, byte [edi + W_APP]
+    call app_title_ptr
+    mov [tmgr_lbl], eax
+    mov eax, [edi + W_ID]
+    imul eax, eax, 137
+    mov ecx, 4096
+    xor edx, edx
+    div ecx
+    add edx, 512
+    mov eax, edx
+    call tmgr_itoa
+    mov [tmgr_lbl2], eax
+    mov eax, [tmgr_y]
+    add eax, 4
+    mov [tmgr_ty], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 28, [tmgr_ty], 0xE8EDF5, [tmgr_lbl]
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 330, [tmgr_ty], 0x4CAF50, s_tm_run
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], 488, [tmgr_ty], 0x9FB4D6, [tmgr_lbl2]
+.tmg_row_next:
+    inc ebx
+    jmp .tmg_row
+.tmg_rows_done:
+    ; ---- End Task button (dimmed when the selection is not killable) ----
+    mov dword [tmgr_g], 0
+    cmp dword [tmgr_sel], TMG_SYS_N - 1
+    jle .tmg_btn
+    mov eax, [tmgr_sel]
+    sub eax, TMG_SYS_N
+    mov ecx, eax
+    call tmgr_find_win
+    test edi, edi
+    jz .tmg_btn
+    cmp byte [edi + W_APP], APP_TMGR
+    je .tmg_btn
+    mov dword [tmgr_g], 1
+.tmg_btn:
+    mov dword [tmgr_i2], 0x4A2028
+    cmp dword [tmgr_g], 0
+    je .tmg_btn1
+    mov dword [tmgr_i2], 0xDC2626
+.tmg_btn1:
+    fill_rect_call [tmgr_a], [tmgr_b], [tmgr_c], TMG_BTN_X, TMG_BTN_Y, TMG_BTN_W, TMG_BTN_H, [tmgr_i2]
+    push dword s_tm_end
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, TMG_BTN_W
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, TMG_BTN_X
+    mov [tmgr_x], ecx
+    mov dword [tmgr_i2], 0x8A93A6
+    cmp dword [tmgr_g], 0
+    je .tmg_btn2
+    mov dword [tmgr_i2], 0xF8FAFC
+.tmg_btn2:
+    mov eax, TMG_BTN_Y
+    add eax, 5
+    mov [tmgr_ty], eax
+    draw_text_call font_ui, [tmgr_a], [tmgr_b], [tmgr_c], [tmgr_x], [tmgr_ty], [tmgr_i2], s_tm_end
+    pop edi
+    pop esi
+    pop ebx
+    pop ebp
+    ret
+
+; app_tmgr_click: uses click_lx / click_ly (content-local coords).
+; Preserves EDI: handle_input (.hc_tmgr) re-renders into [edi + W_BUF]
+; right after this call, and tmgr_find_win / close_window use EDI as
+; their window-struct argument.
+app_tmgr_click:
+    push edi
+    call tmgr_count_wins
+    ; --- row hit? ---
+    mov eax, [click_lx]
+    cmp eax, TMG_ROW_X
+    jb .tmg_ck_btn
+    cmp eax, TMG_ROW_X + TMG_ROW_W
+    jae .tmg_ck_btn
+    mov eax, [click_ly]
+    sub eax, TMG_ROW_Y0
+    jl .tmg_ck_btn
+    mov ecx, TMG_ROW_H
+    xor edx, edx
+    div ecx
+    cmp eax, [tmgr_f]
+    jae .tmg_ck_btn
+    mov [tmgr_sel], eax
+    jmp .tmg_ck_done
+.tmg_ck_btn:
+    mov eax, [click_lx]
+    cmp eax, TMG_BTN_X
+    jb .tmg_ck_done
+    cmp eax, TMG_BTN_X + TMG_BTN_W
+    jae .tmg_ck_done
+    mov eax, [click_ly]
+    cmp eax, TMG_BTN_Y
+    jb .tmg_ck_done
+    cmp eax, TMG_BTN_Y + TMG_BTN_H
+    jae .tmg_ck_done
+    cmp dword [tmgr_sel], TMG_SYS_N - 1
+    jle .tmg_ck_done
+    mov eax, [tmgr_sel]
+    sub eax, TMG_SYS_N
+    mov ecx, eax
+    call tmgr_find_win
+    test edi, edi
+    jz .tmg_ck_done
+    cmp byte [edi + W_APP], APP_TMGR
+    je .tmg_ck_done
+    call close_window               ; preserves EDI
+    mov dword [tmgr_sel], -1
+.tmg_ck_done:
+    pop edi
+    ret
+
+; app_tmgr_anim(buf, bw, bh) -> EAX=1 when the meters were redrawn this tick
+app_tmgr_anim:
+    push ebp
+    mov ebp, esp
+    inc dword [tmgr_ctr]
+    mov eax, [tmgr_ctr]
+    and eax, 3
+    jnz .taa_no
+    ; CPU triangle wave 6..68 over a 64-tick period
+    mov eax, [tmgr_ctr]
+    mov ecx, 64
+    xor edx, edx
+    div ecx
+    cmp edx, 32
+    jae .taa_ch
+    mov eax, edx
+    shl eax, 1
+    add eax, 6
+    jmp .taa_c
+.taa_ch:
+    mov eax, 63
+    sub eax, edx
+    shl eax, 1
+    add eax, 6
+.taa_c:
+    mov [tmgr_cpu], eax
+    ; Memory triangle wave 30..54 over a 48-tick period
+    mov eax, [tmgr_ctr]
+    mov ecx, 48
+    xor edx, edx
+    div ecx
+    cmp edx, 24
+    jae .taa_mh
+    add edx, 30
+    mov [tmgr_mem], edx
+    jmp .taa_draw
+.taa_mh:
+    mov eax, 48
+    sub eax, edx
+    add eax, 30
+    mov [tmgr_mem], eax
+.taa_draw:
+    push dword [ebp+16]
+    push dword [ebp+12]
+    push dword [ebp+8]
+    call app_tmgr
+    add esp, 12
+    mov eax, 1
+    pop ebp
+    ret
+.taa_no:
+    xor eax, eax
+    pop ebp
+    ret
+
 ; ---------------------------------------------------------------------
 ;  app_about(buf, bw, bh)
 ; ---------------------------------------------------------------------
@@ -779,15 +1195,15 @@ calc_inited db 0
 cal_inited  db 0
 
 ; ---- app strings ----
-s_ab_title:  db "DemoOS 2.1", 0
+s_ab_title:  db "DemoOS 2.2", 0
 s_ab_sub:    db "Retro Art & Sound - 32-bit VBE edition", 0
 s_ab_l3:     db "Video : VBE Linear 1280x800x32", 0
 s_ab_l4:     db "Input : PS/2 IRQ1 + IRQ12 + VMMouse", 0
-s_ab_newh:   db "NEW IN 2.1", 0
-s_ab_n1:     db "- Calculator and Calendar apps", 0
-s_ab_n2:     db "- Taskbar buttons for every open window", 0
-s_ab_n3:     db "- Crisp anti-aliased fonts, SSE2 compositor", 0
-s_ab_n4:     db "- Aurora wallpaper, 60 FPS demo gallery", 0
+s_ab_newh:   db "NEW IN 2.2", 0
+s_ab_n1:     db "- Task Manager with live CPU/memory meters", 0
+s_ab_n2:     db "- Ctrl+Alt+Del security screen + lock screen", 0
+s_ab_n3:     db "- Snake game, Paint v2, right-click menus", 0
+s_ab_n4:     db "- Crisp anti-aliased fonts, SSE2 compositor", 0
 s_ab_l5:     db "A tiny protected-mode desktop in NASM.", 0
 s_demo_cap:  db "Demo Gallery - stars, plasma, bouncy balls, tunnel", 0
 s_mu_title:  db "Music Player", 0
@@ -3177,7 +3593,7 @@ tm_str         dd 0
 
 s_term_prompt:  db "demoos> ", 0
 s_term_prompt7: db "demoos>", 0
-s_tm_banner1:   db "DemoOS Terminal 2.1", 0
+s_tm_banner1:   db "DemoOS Terminal 2.2", 0
 s_tm_banner2:   db "Type 'help' to see the available commands.", 0
 s_tm_blank:     db 0
 
@@ -3199,6 +3615,7 @@ s_cmd_cal:    db "cal", 0
 s_cmd_sett:   db "settings", 0
 s_cmd_about:  db "about", 0
 s_cmd_snake:  db "snake", 0
+s_cmd_tmgr:   db "tmgr", 0
 
 s_tm_help:
     db "Available commands:", 10
@@ -3213,14 +3630,14 @@ s_tm_help:
     db "  uptime     show seconds since boot", 10
     db "  reboot     restart the desktop", 10
     db "Open an app by name: paint, music, demos,", 10
-    db "calc, cal, settings, about, snake", 10, 0
+    db "calc, cal, settings, about, snake, tmgr", 10, 0
 s_tm_unk:   db "Unknown command: ", 0
 s_tm_unk2:  db "Type 'help' for the list of commands.", 0
-s_tm_ver1:  db "DemoOS 2.1 - 32-bit x86, NASM", 0
+s_tm_ver1:  db "DemoOS 2.2 - 32-bit x86, NASM", 0
 s_tm_ver2:  db "Display 1280x800x32 VBE - PS/2 mouse + keyboard", 0
 s_tm_ls:    db "Terminal   Paint   Music   Demos", 0
 s_tm_ls2:   db "Calculator   Calendar   Settings   About", 0
-s_tm_ls3:   db "Snake", 0
+s_tm_ls3:   db "Snake   Task Manager", 0
 s_tm_who:   db "user", 0
 s_tm_up1:   db "Uptime: ", 0
 s_tm_up2:   db " s (", 0
@@ -3466,6 +3883,7 @@ term_exec:
     TEXACT .tx_sett, s_cmd_sett, 9
     TEXACT .tx_about, s_cmd_about, 6
     TEXACT .tx_snake, s_cmd_snake, 6
+    TEXACT .tx_tmgr, s_cmd_tmgr, 4
     ; unknown command
     mov esi, s_tm_unk
     call term_puts
@@ -3567,6 +3985,9 @@ term_exec:
     jmp .tx_done
 .tx_snake:
     mov byte [term_open_app], APP_SNAKE + 1
+    jmp .tx_done
+.tx_tmgr:
+    mov byte [term_open_app], APP_TMGR + 1
     jmp .tx_done
 .tx_done:
     pop edi

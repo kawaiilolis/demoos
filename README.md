@@ -1,10 +1,10 @@
-# DemoOS 2.1
+# DemoOS 2.2
 
 *Hệ điều hành "Demo" 32-bit chạy trong máy ảo*
 
-**DemoOS 2.1** là một hệ điều hành nhỏ do tự viết bằng hợp ngữ (assembly), chạy thẳng trên phần cứng ảo QEMU — không cần Windows / DOS / Linux.
+**DemoOS 2.2** là một hệ điều hành nhỏ do tự viết bằng hợp ngữ (assembly), chạy thẳng trên phần cứng ảo QEMU — không cần Windows / DOS / Linux.
 
-Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, cửa sổ kéo/thu/đóng, menu Start, đồng hồ lớn, nghe nhạc, Terminal) với một loạt nâng cấp: chữ sắc nét hơn, compositor nhanh hơn (SSE2) giữ ~60 FPS khi mở nhiều ứng dụng, **thanh taskbar có nút cho từng cửa sổ đang mở**, hai ứng dụng mới (**Máy tính** và **Lịch**), thêm wallpaper **Aurora**, cảnh **TUNNEL** trong Demos, và màn hình **Shutting down** rồi tự tắt máy ảo QEMU. Bản mới nhất còn có: **game Snake**, **menu chuột phải** (desktop / taskbar / cửa sổ / icon), **kéo icon desktop**, phím **Windows** bật/tắt menu Start, và Terminal **mở ứng dụng theo tên**.
+Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, cửa sổ kéo/thu/đóng, menu Start, đồng hồ lớn, nghe nhạc, Terminal) với một loạt nâng cấp: chữ sắc nét hơn, compositor nhanh hơn (SSE2) giữ ~60 FPS khi mở nhiều ứng dụng, **thanh taskbar có nút cho từng cửa sổ đang mở**, hai ứng dụng mới (**Máy tính** và **Lịch**), thêm wallpaper **Aurora**, cảnh **TUNNEL** trong Demos, và màn hình **Shutting down** rồi tự tắt máy ảo QEMU. Bản mới nhất còn có: **game Snake**, **menu chuột phải** (desktop / taskbar / cửa sổ / icon), **kéo icon desktop**, phím **Windows** bật/tắt menu Start, và Terminal **mở ứng dụng theo tên**. Bản 2.2 ("như OS thật"): **Task Manager** (đồng hồ CPU/RAM chạy real-time, danh sách process, nút End Task), **màn hình bảo mật Ctrl+Alt+Del** (Lock / Task Manager / Restart / Shut down), **màn hình khoá** với đồng hồ lớn, và lệnh `tmgr` trong Terminal.
 
 ## 🚀 Cách chạy
 
@@ -17,7 +17,8 @@ Bản 2.1 nối tiếp bản 2.0 (đồ họa 32-bit 1280x800, chuột thật, c
 
 - **Di chuột**: con trỏ trong DemoOS đi theo con trỏ chuột thật, theo đúng tỉ lệ cửa sổ (không cần bấm để "grab" chuột). Con trỏ Windows vẫn tự do ra vào cửa sổ; bấm vào cửa sổ QEMU một lần để bàn phím nhận phím.
 - **Cột icon bên trái màn hình (9 icon)**: Terminal, Paint, Music, Demos, Calculator, Calendar, Settings, About, Snake — click vào để mở ứng dụng; rê chuột lên icon sẽ hiện thẻ tên. **Kéo icon** để đổi chỗ (thả chuột giữ nguyên vị trí mới; click không kéo vẫn mở app; icon được kẹp trong màn hình).
-- **Nút Start** (góc dưới-trái, thanh panel) hoặc **phím Windows**: mở/đóng menu gồm 9 ứng dụng, Restart và Shut Down (có dòng tiêu đề "DemoOS 2.1  Desktop").
+- **Nút Start** (góc dưới-trái, thanh panel) hoặc **phím Windows**: mở/đóng menu gồm 10 ứng dụng (thêm Task Manager), Restart và Shut Down (có dòng tiêu đề "DemoOS 2.2  Desktop").
+- **Ctrl+Alt+Del** (hoặc Ctrl+Shift+Esc): mở **màn hình bảo mật** toàn màn hình kiểu Windows — chọn *Lock* (khoá màn hình, chặn mọi thao tác cho tới khi bấm phím/click để mở), *Task Manager*, *Restart* hoặc *Shut down*; điều khiển bằng chuột, mũi tên + Enter, hoặc Esc để huỷ. Bấm Ctrl+Alt+Del lần nữa khi đang mở để đóng.
 - **Menu chuột phải** (context menu):
   - Desktop: *Minimize All*, *Settings*.
   - Nút taskbar: *Focus / Restore*, *Minimize*, *Close*.
@@ -44,11 +45,11 @@ Cửa sổ dòng lệnh 60x20, gõ bằng bàn phím thật. Hỗ trợ Backspac
 | `date` | Ngày hiện tại |
 | `time` | Giờ hiện tại |
 | `ver` | Phiên bản hệ điều hành |
-| `ls` | Liệt kê 9 ứng dụng |
+| `ls` | Liệt kê 10 ứng dụng |
 | `whoami` | Người dùng hiện tại |
 | `uptime` | Thời gian đã chạy |
 | `reboot` | Khởi động lại desktop |
-| `paint`, `music`, `demos`, `calc`, `cal`, `settings`, `about`, `snake` | Mở ứng dụng tương ứng (app đã mở thì được khôi phục + focus) |
+| `paint`, `music`, `demos`, `calc`, `cal`, `settings`, `about`, `snake`, `tmgr` | Mở ứng dụng tương ứng (app đã mở thì được khôi phục + focus) |
 
 ### 🎨 Paint
 
@@ -100,6 +101,15 @@ Game rắn cổ điển trên lưới 40x25 ô (vừa khít vùng nội dung 640
 - Chạm tường hoặc tự cắn thân → **Game Over** (hiện điểm cuối); bấm phím bất kỳ hoặc click để chơi lại.
 - Đi vào ô đuôi đang rời ra trong cùng bước là hợp lệ (luật snake cổ điển). Tốc độ ~6.7 bước/giây; cửa sổ thu nhỏ thì game tạm dừng; Restart desktop sẽ đặt lại game.
 
+### 📊 Task Manager
+
+Quản lý tiến trình kiểu Windows:
+
+- **2 đồng hồ chạy thật-time**: CPU và Memory (%, thanh màu) cập nhật mượt mỗi ~66ms bằng sóng tam giác giả lập tải.
+- **Danh sách process**: 3 tiến trình hệ thống (System, Desktop Manager, Input Handler) + mọi cửa sổ đang mở (tên app, trạng thái Running, bộ nhớ KB giả lập theo ID cửa sổ). Danh sách tự cập nhật khi mở/đóng cửa sổ.
+- Click dòng để chọn (tô sáng), nút **End Task** đóng cửa sổ đó; nút mờ đi khi không chọn gì hoặc chọn phải dòng hệ thống / chính nó (không tự sát được).
+- Mở từ menu Start, từ màn hình Ctrl+Alt+Del, hoặc gõ `tmgr` trong Terminal.
+
 ### ⚙️ Settings
 
 Tuỳ chỉnh desktop, áp dụng ngay lập tức:
@@ -114,7 +124,7 @@ Tuỳ chỉnh desktop, áp dụng ngay lập tức:
 
 ### ℹ️ About
 
-Giới thiệu DemoOS 2.1 và danh sách điểm mới.
+Giới thiệu DemoOS và danh sách điểm mới.
 
 ## 📁 Cấu trúc thư mục
 
@@ -133,8 +143,9 @@ gui.inc        desktop, icon kéo được, menu chuột phải, đồng hồ l�
                taskbar, menu Start (phím Windows), compositor theo vùng hư hại,
                vòng lặp vẽ chính, shutdown
 apps.inc       nội dung các ứng dụng (Terminal, Paint, Music + 4 bài
-               nhạc, Demos, Settings, About, Calculator, Calendar, Snake)
-gen_assets.py  sinh font / 12 icon / con trỏ / bảng phím (keymap.asm)
+               nhạc, Demos, Settings, About, Calculator, Calendar, Snake,
+               Task Manager)
+gen_assets.py  sinh font / 13 icon / con trỏ / bảng phím (keymap.asm)
 assets.inc     nhúng các file .bin (font, icon, con trỏ) vào kernel
 keymap.asm     bảng scancode -> ký tự (thường + Shift), tự sinh
 sine.asm       bảng sin dùng cho màu / hiệu ứng
@@ -160,7 +171,8 @@ font_*.bin, icons32.bin, icons48.bin, cursor.bin  asset đã sinh
 - **Calendar** tính thứ bằng thuật toán Sakamoto, kiểm tra năm nhuận, ngày hôm nay lấy từ RTC.
 - **Nhạc chip-tune**: dữ liệu nốt (số chia PIT + độ dài theo tick 60 Hz) cho 4 bài, phát bằng PIT channel 2 → PC speaker thật. QEMU được bật `-machine pcspk-audiodev=snd0 -audiodev sdl,id=snd0` để tiếng loa đi ra loa thật của máy; dữ liệu âm thanh đã được kiểm chứng bằng cách ghi ra file WAV (đúng tần số các nốt).
 - **Snake**: lưới 40x25 ô 16px, thân rắn lưu trong ring buffer 256 ô (mỗi ô 1 word: `cx | cy<<8`), đầu là chỉ số ring. Mỗi bước `snk_step` tính ô mới, kiểm tra tường/thân (bỏ qua ô đuôi đang rời ra), ăn thì tăng điểm/độ dài và sinh thức ăn mới bằng LCG có kiểm tra không đè thân. Game chỉ vẽ lại khi bàn cờ đổi (qua damage rect như mọi app khác), phím mũi tên đi qua keymap mở rộng (mã 128–131).
-- **Bàn phím mở rộng (E0)**: `kbd_handler` nhận tiền tố E0 cho phím Windows (E0 5B/5C → cờ `win_key_pressed`, bật/tắt Start menu), Ctrl phải (E0 1D/9D → modifier Ctrl, không kẹt), phím mũi tên (E0 48/4B/4D/50 → mã 128–131), bỏ qua mã nhả và fake-Shift của PrintScreen.
+- **Bàn phím mở rộng (E0)**: `kbd_handler` nhận tiền tố E0 cho phím Windows (E0 5B/5C → cờ `win_key_pressed`, bật/tắt Start menu), Ctrl phải (E0 1D/9D → modifier Ctrl, không kẹt), phím mũi tên (E0 48/4B/4D/50 → mã 128–131), bỏ qua mã nhả và fake-Shift của PrintScreen. Phím **Del** cũng đi qua đường E0 (E0 53 — QEMU gửi Delete ở dạng extended), nên hotkey bảo mật phải bắt cả hai đường: E0 53 và 53.
+- **Màn hình bảo mật / khoá**: `Ctrl+Alt+Del` (hoặc `Ctrl+Shift+Esc`) đặt cờ `sec_hotkey` trong IRQ1; vòng lặp chính nhận và mở overlay modal vẽ thẳng lên LFB, **đoạn hoàn toàn input** cho tới khi đóng (moá cửa sổ phía sau không nhận click/phím). Màn hình khoá giữ đồng hồ chạy và mở bằng phím/click bất kỳ. `soft_restart` reset sạch mọi trạng thái modal.
 - **Restart** = khởi động lại mềm trong guest (xoá cửa sổ, dừng nhạc, xoá màn hình Terminal, đặt lại taskbar/Calculator/Calendar, đưa icon về cột mặc định, xoá trạng thái Snake/context menu, vẽ lại desktop) — KHÔNG reset phần cứng, nên chuột và bàn phím vẫn hoạt động bình thường ngay sau đó.
 - **Shut Down** = hiện màn hình splash "Shutting down..." với thanh tiến trình chạy ~2 giây (dùng tick 60 Hz, HLT), sau đó gửi lệnh ACPI S5 (`out 0x604, 0x2000`) để QEMU tự thoát (kèm cổng Bochs 0x8900 dự phòng), cuối cùng vòng lặp HLT.
 

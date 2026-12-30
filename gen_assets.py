@@ -102,7 +102,7 @@ make_font(WIN + r"\segoeuib.ttf", 112, None, "font_clock.bin", clock=True, gamma
 #  2. Icons (32x32 and 48x48, RGBA stored as little-endian 0xAARRGGBB)
 # ---------------------------------------------------------------------
 ICON_NAMES = ["start", "terminal", "paint", "music", "demos",
-              "settings", "about", "restart", "shutdown", "calc", "cal", "snake"]
+              "settings", "about", "restart", "shutdown", "calc", "cal", "snake", "tmgr"]
 ICON_PX = 32                       # design grid
 SS = 4                             # supersampling
 BIGFONT = WIN + r"\segoeuib.ttf"
@@ -293,6 +293,25 @@ def draw_icon(name, size):
         # food pellet, upper right, with a highlight
         d.ellipse([P(22.5, S), P(6.5, S), P(26.3, S), P(10.3, S)], fill=food)
         d.ellipse([P(23.4, S), P(7.2, S), P(24.4, S), P(8.2, S)], fill=(255, 200, 205, 255))
+    elif name == "tmgr":
+        img = grad_rounded(S, (16, 44, 74), (9, 22, 44), 7)
+        d = ImageDraw.Draw(img)
+        # axis
+        ax = (148, 163, 184, 255)
+        d.line([(P(6, S), P(6, S)), (P(6, S), P(26, S)), (P(27, S), P(26, S))],
+               fill=ax, width=max(1, P(1.0, S)))
+        # activity bars (CPU-style)
+        bars = [(8.5, 14), (12.5, 9), (16.5, 17), (20.5, 11), (24.0, 19)]
+        for i, (x, top) in enumerate(bars):
+            col = (56, 189, 248, 255) if i % 2 == 0 else (124, 252, 154, 255)
+            d.rounded_rectangle([P(x, S), P(top, S), P(x + 2.6, S), P(25.2, S)],
+                                radius=P(0.7, S), fill=col)
+        # pulse / ECG line over the bars
+        pc = (255, 209, 102, 255)
+        d.line([(P(6.5, S), P(11, S)), (P(11, S), P(11, S)), (P(13.5, S), P(5.5, S)),
+                (P(16, S), P(15.5, S)), (P(18.5, S), P(9.5, S)), (P(21, S), P(9.5, S)),
+                (P(23, S), P(12.5, S)), (P(26.5, S), P(12.5, S))],
+               fill=pc, width=max(1, P(1.1, S)), joint="curve")
     else:
         raise ValueError(name)
     return img.resize((size, size), Image.LANCZOS)

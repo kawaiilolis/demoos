@@ -159,6 +159,15 @@ kbd_handler:
     mov byte [kbd_lctrl], 1
     jmp .keoi
 .ke_e0chk:
+    cmp al, 0x53              ; E0 53 = Del make (QEMU sends Delete extended):
+    jne .ke_psc               ; Ctrl+Alt+Del must work through this path too
+    cmp byte [kbd_lctrl], 0
+    je .ks_enq
+    cmp byte [kbd_lalt], 0
+    je .ks_enq
+    mov byte [sec_hotkey], 1
+    jmp .keoi
+.ke_psc:
     cmp al, 0x2A              ; PrintScreen prefix (E0 2A E0 37): fake LShift,
     je .keoi                  ; not a real key - ignore (no stuck shift)
     cmp al, 0x37
@@ -200,8 +209,18 @@ kbd_handler:
     jmp .keoi
 .ks5:
     cmp eax, 0x9D             ; LCtrl break
-    jne .ks6
+    jne .ks5a
     mov byte [kbd_lctrl], 0
+    jmp .keoi
+.ks5a:
+    cmp eax, 0x38             ; LAlt make
+    jne .ks5b
+    mov byte [kbd_lalt], 1
+    jmp .keoi
+.ks5b:
+    cmp eax, 0xB8             ; LAlt break
+    jne .ks6
+    mov byte [kbd_lalt], 0
     jmp .keoi
 .ks6:
     cmp eax, 0x3A             ; Caps Lock make (toggle)
@@ -211,6 +230,24 @@ kbd_handler:
 .ks7:
     test eax, 0x80            ; ignore key release codes
     jnz .keoi
+    ; --- security hotkeys: Ctrl+Alt+Del / Ctrl+Shift+Esc ---
+    cmp al, 0x53              ; Del
+    jne .ks_esc_hk
+    cmp byte [kbd_lctrl], 0
+    je .ks_enq
+    cmp byte [kbd_lalt], 0
+    je .ks_enq
+    mov byte [sec_hotkey], 1  ; consumed by the main loop, not enqueued
+    jmp .keoi
+.ks_esc_hk:
+    cmp al, 0x01              ; Esc
+    jne .ks_enq
+    cmp byte [kbd_lctrl], 0
+    je .ks_enq
+    cmp byte [kbd_lshift], 0
+    je .ks_enq
+    mov byte [sec_hotkey], 1
+    jmp .keoi
 .ks_enq:
     ; --- printable/special make code: enqueue with modifier snapshot ---
     mov ebx, eax

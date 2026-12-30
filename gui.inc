@@ -6,11 +6,11 @@
 
 HORIZON   equ 470
 SM_W      equ 320
-SM_ITEMS  equ 11
+SM_ITEMS  equ 12
 SM_ITEM_H equ 42
 SM_HDR    equ 48
 SM_SEP    equ 6
-SM_H      equ SM_HDR + 9*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
+SM_H      equ SM_HDR + 10*SM_ITEM_H + SM_SEP + 2*SM_ITEM_H + 10
 SM_X      equ 8
 SM_Y      equ PANEL_Y - SM_H
 
@@ -98,6 +98,30 @@ DI_STEP equ 80
 ; movable icon positions (initialised by init_desk_pos to the left column)
 desk_x: times desk_n dd 0
 desk_y: times desk_n dd 0
+; ---- security screen / lock screen (Ctrl+Alt+Del style) ----
+sec_screen_open db 0              ; modal security screen on the LFB
+sec_sel         dd 0              ; keyboard-selected option (0..4)
+sec_hover       dd -1             ; mouse-hovered option (-1 = none)
+sec_hotkey      db 0              ; set by kbd_handler, consumed by the main loop
+lock_open       db 0              ; modal lock screen
+sec_dirty       db 0              ; security screen needs a redraw (open / sel changed)
+lock_tick       dd 0              ; ticks at the last lock-screen clock refresh
+lock_redraw     db 0              ; lock screen needs a redraw (lock / minute changed)
+lock_prev       times 56 db 0     ; bigt_buf (8) + datebuf (48) as last drawn
+sec_tx          dd 0              ; draw scratch
+sec_ty          dd 0
+sec_w           dd 0
+sec_col         dd 0
+sec_i           dd 0
+sec_ry          dd 0
+; security screen option geometry
+SEC_OPTS    equ 5
+SEC_ROW_W   equ 420
+SEC_ROW_H   equ 52
+SEC_ROW_X   equ 430
+SEC_ROW_Y0  equ 330
+SEC_ROW_ST  equ 64
+
 ; icon drag state
 drag_icon     dd -1               ; icon index being dragged (-1 = none)
 drag_iox      dd 0                ; icon x at press (click-vs-drag test)
@@ -106,10 +130,10 @@ ir_ox         dd 0                ; scratch: old icon x during a drag
 ir_oy         dd 0
 ir_dx         dd 0                ; scratch: |dx| on release
 
-; start menu items (first 8 are apps, last 2 are actions after a separator)
-sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, APP_SNAKE, 200, 201
-sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_SNAKE, ICON_RESTART, ICON_SHUTDOWN
-sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_snake, s_lbl_restart, s_lbl_shutdown
+; start menu items (first 10 are apps, last 2 are actions after a separator)
+sm_app_ids:   db APP_TERM, APP_PAINT, APP_MUSIC, APP_DEMOS, APP_CALC, APP_CAL, APP_SETTINGS, APP_ABOUT, APP_SNAKE, APP_TMGR, 200, 201
+sm_icon_ids:  db ICON_TERM, ICON_PAINT, ICON_MUSIC, ICON_DEMOS, ICON_CALC, ICON_CAL, ICON_SETTINGS, ICON_ABOUT, ICON_SNAKE, ICON_TMGR, ICON_RESTART, ICON_SHUTDOWN
+sm_labels:    dd s_lbl_term, s_lbl_paint, s_lbl_music, s_lbl_demos, s_lbl_calc, s_lbl_cal, s_lbl_settings, s_lbl_about, s_lbl_snake, s_lbl_tmgr, s_lbl_restart, s_lbl_shutdown
 
 ; cascade positions (index 0..7)
 casc_x: dd 150,186,222,258,294,330,366,150
@@ -981,6 +1005,16 @@ app_title_ptr:
     mov eax, s_ttl_cal
     ret
 .at8:
+    cmp eax, APP_SNAKE
+    jne .at9
+    mov eax, s_ttl_snake
+    ret
+.at9:
+    cmp eax, APP_TMGR
+    jne .at_def
+    mov eax, s_ttl_tmgr
+    ret
+.at_def:
     mov eax, s_ttl_snake
     ret
 
@@ -1028,6 +1062,16 @@ app_icon_id:
     mov eax, ICON_ABOUT
     ret
 .ai8:
+    cmp eax, APP_SNAKE
+    jne .ai9
+    mov eax, ICON_SNAKE
+    ret
+.ai9:
+    cmp eax, APP_TMGR
+    jne .ai_def
+    mov eax, ICON_TMGR
+    ret
+.ai_def:
     mov eax, ICON_SNAKE
     ret
 
@@ -1898,18 +1942,18 @@ draw_start_menu_rc:
 .sm:
     cmp ebx, SM_ITEMS
     jae .sm_done
-    ; item y: SM_Y + SM_HDR + i*SM_ITEM_H (+ SM_SEP after the 8 apps)
+    ; item y: SM_Y + SM_HDR + i*SM_ITEM_H (+ SM_SEP after the 10 apps)
     mov eax, ebx
     imul eax, eax, SM_ITEM_H
     add eax, SM_HDR
-    cmp ebx, 9
+    cmp ebx, 10
     jl .sm_nosep
     add eax, SM_SEP
 .sm_nosep:
     add eax, SM_Y
     mov [sm_iy], eax
-    ; separator line before the action items (i == 8)
-    cmp ebx, 9
+    ; separator line before the action items (i == 10)
+    cmp ebx, 10
     jne .sm_noline
     mov eax, [sm_iy]
     sub eax, 4
@@ -2770,6 +2814,8 @@ handle_input:
     je .hc_cal
     cmp eax, APP_SNAKE
     je .hc_snake
+    cmp eax, APP_TMGR
+    je .hc_tmgr
     jmp .hi_done
 .hc_settings:
     call app_settings_click
@@ -2820,6 +2866,20 @@ handle_input:
     mov eax, [edi + W_BUF]
     push eax
     call app_snake
+    add esp, 12
+    call blit_win_content
+    jmp .hi_done
+.hc_tmgr:
+    call app_tmgr_click
+    ; re-render immediately so a killed window disappears at once
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_tmgr
     add esp, 12
     call blit_win_content
     jmp .hi_done
@@ -2924,7 +2984,7 @@ sm_hit:
     cmp eax, SM_HDR
     jl .sm_keep
     sub eax, SM_HDR
-    mov ecx, 9 * SM_ITEM_H
+    mov ecx, 10 * SM_ITEM_H
     cmp eax, ecx
     jl .sm_main
     sub eax, ecx
@@ -3017,9 +3077,364 @@ soft_restart:
     mov byte [cal_inited], 0
     mov byte [calc_inited], 0
     mov byte [scene_dirty], 1
+    mov byte [sec_screen_open], 0
+    mov byte [lock_open], 0
+    mov byte [sec_hotkey], 0
+    mov dword [sec_sel], 0
+    mov dword [sec_hover], -1
+    mov dword [tmgr_ctr], 0
+    mov dword [tmgr_sel], -1
     pop edi
     pop ecx
     pop eax
+    ret
+
+; ---------------------------------------------------------------------
+;  Security screen (Ctrl+Alt+Del / Ctrl+Shift+Esc): modal full-screen
+;  overlay drawn straight to the LFB.  Options: Lock / Task Manager /
+;  Restart / Shut down / Cancel.  Mouse hover+click, arrows+Enter, Esc.
+;  The main loop routes ALL input here while sec_screen_open=1.
+; ---------------------------------------------------------------------
+sec_screen_poll:
+    cmp byte [sec_hotkey], 0           ; hotkey toggles it closed
+    je .sp_nohk
+    mov byte [sec_hotkey], 0
+    jmp .sp_close
+.sp_nohk:
+    mov byte [win_key_pressed], 0      ; Win key is ignored while modal
+    ; keep the chiptune alive: the main-loop tick section (app_music_tick)
+    ; is skipped while the modal owns the screen, and the PIT would hold
+    ; the last note forever
+    mov eax, [ticks]
+    cmp eax, [last_tick]
+    je .sp_notick
+    mov [last_tick], eax
+    call app_music_tick
+.sp_notick:
+    call kbd_next_key                  ; arrows / Enter / Esc
+    cmp eax, -1
+    je .sp_mouse
+    cmp eax, 128
+    je .sp_up
+    cmp eax, 129
+    je .sp_down
+    cmp eax, 10
+    je .sp_enter
+    cmp eax, 27
+    je .sp_close
+    jmp .sp_mouse
+.sp_up:
+    cmp dword [sec_sel], 0
+    jbe .sp_mouse
+    dec dword [sec_sel]
+    mov byte [sec_dirty], 1
+    jmp .sp_mouse
+.sp_down:
+    cmp dword [sec_sel], SEC_OPTS - 1
+    jae .sp_mouse
+    inc dword [sec_sel]
+    mov byte [sec_dirty], 1
+    jmp .sp_mouse
+.sp_enter:
+    mov eax, [sec_sel]
+    jmp .sp_act
+.sp_mouse:
+    mov dword [sec_hover], -1          ; row under the mouse, or -1
+    mov eax, [mouse_x]
+    cmp eax, SEC_ROW_X
+    jb .sp_outside
+    cmp eax, SEC_ROW_X + SEC_ROW_W
+    jae .sp_outside
+    mov eax, [mouse_y]
+    sub eax, SEC_ROW_Y0
+    jl .sp_outside
+    xor edx, edx
+    mov ecx, SEC_ROW_ST
+    div ecx
+    cmp edx, SEC_ROW_H
+    jae .sp_outside
+    cmp eax, SEC_OPTS
+    jae .sp_outside
+    mov [sec_hover], eax
+    cmp byte [mouse_lpress], 0
+    je .sp_nom2
+    mov byte [mouse_lpress], 0
+    jmp .sp_act_h
+.sp_outside:
+    ; README: click outside the option rows = cancel.  The press edge must
+    ; be consumed here or it would leak to the desktop behind the modal.
+    mov byte [mouse_rpress], 0
+    cmp byte [mouse_lpress], 0
+    je .sp_draw
+    mov byte [mouse_lpress], 0
+    jmp .sp_close
+.sp_nom2:
+    mov byte [mouse_rpress], 0
+    cmp dword [sec_hover], -1          ; mouse drives the selection too
+    je .sp_draw
+    mov eax, [sec_hover]
+    cmp eax, [sec_sel]
+    je .sp_draw
+    mov [sec_sel], eax
+    mov byte [sec_dirty], 1
+.sp_draw:
+    ; the screen is static unless the selection changed: redrawing the whole
+    ; 1280x800 overlay on every 60 Hz wake burned ~15% CPU
+    cmp byte [sec_dirty], 0
+    je .sp_done
+    mov byte [sec_dirty], 0
+    call draw_sec_screen
+    jmp .sp_done
+.sp_close:
+    mov byte [sec_screen_open], 0
+    mov dword [sec_hover], -1
+    mov byte [mouse_lpress], 0
+    mov byte [mouse_rpress], 0
+    mov byte [win_key_pressed], 0
+    call full_damage
+    jmp .sp_done
+.sp_act_h:
+    mov eax, [sec_hover]
+.sp_act:
+    cmp eax, 0
+    je .sp_act_lock
+    cmp eax, 1
+    je .sp_act_tmgr
+    cmp eax, 2
+    je .sp_act_restart
+    cmp eax, 3
+    je .sp_act_shut
+    jmp .sp_close                      ; 4 = Cancel
+.sp_act_lock:
+    mov byte [sec_screen_open], 0
+    mov byte [lock_open], 1
+    ; force an immediate clock refresh + first draw of the lock screen
+    mov eax, [ticks]
+    sub eax, 60
+    mov [lock_tick], eax
+    mov byte [lock_redraw], 1
+    jmp .sp_done
+.sp_act_tmgr:
+    mov byte [sec_screen_open], 0
+    mov dword [sec_hover], -1
+    push dword APP_TMGR
+    call open_window
+    add esp, 4
+    call full_damage
+    jmp .sp_done
+.sp_act_restart:
+    mov byte [sec_screen_open], 0
+    mov dword [sec_hover], -1
+    call soft_restart
+    call full_damage
+    jmp .sp_done
+.sp_act_shut:
+    mov byte [sec_screen_open], 0
+    jmp shutdown_screen                ; never returns
+.sp_done:
+    ret
+
+draw_sec_screen:
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H, 0x000A1428
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, 3, 0x0038BDF8
+    ; ---- title ----
+    push dword s_sd_logo
+    push dword font_big
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 170
+    draw_text_call font_big, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x007DD3FC, s_sd_logo
+    push dword s_sec_sub
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 242
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x009FB4D6, s_sec_sub
+    ; ---- option rows ----
+    mov dword [sec_i], 0
+.dsr:
+    mov eax, [sec_i]
+    cmp eax, SEC_OPTS
+    jae .dsr_done
+    mov eax, [sec_i]
+    imul eax, eax, SEC_ROW_ST
+    add eax, SEC_ROW_Y0
+    mov [sec_ry], eax
+    mov dword [sec_col], 0x0016233F
+    mov dword [sec_ty], 0x002E3D5A
+    mov eax, [sec_i]
+    cmp eax, [sec_sel]
+    jne .dsr_ns
+    mov dword [sec_col], 0x00223558
+    mov dword [sec_ty], 0x0038BDF8
+.dsr_ns:
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, SEC_ROW_X, [sec_ry], SEC_ROW_W, SEC_ROW_H, [sec_col]
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, SEC_ROW_X, [sec_ry], 3, SEC_ROW_H, [sec_ty]
+    mov eax, [sec_i]
+    shl eax, 2
+    add eax, s_sec_opts
+    mov eax, [eax]
+    mov [sec_w], eax
+    push dword [sec_w]
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SEC_ROW_W
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, SEC_ROW_X
+    mov [sec_tx], ecx
+    mov eax, [sec_ry]
+    add eax, 17
+    mov [sec_ty], eax
+    mov dword [sec_col], 0x00E8EDF5
+    mov eax, [sec_i]
+    cmp eax, [sec_sel]
+    jne .dsr_lc
+    mov dword [sec_col], 0x00F8FAFC
+.dsr_lc:
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], [sec_col], [sec_w]
+    inc dword [sec_i]
+    jmp .dsr
+.dsr_done:
+    push dword s_sec_hint
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 690
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x006B7C99, s_sec_hint
+    ret
+
+; ---------------------------------------------------------------------
+;  Lock screen: modal overlay with the big desktop clock.  Any key or
+;  mouse button unlocks.  Keeps the clock buffers fresh while modal.
+; ---------------------------------------------------------------------
+lock_screen_poll:
+    mov byte [win_key_pressed], 0      ; Win key is ignored while locked
+    cmp byte [sec_hotkey], 0           ; consume, don't reopen while locked
+    je .lp_nohk
+    mov byte [sec_hotkey], 0
+.lp_nohk:
+    mov eax, [ticks]                   ; keep music + clock alive
+    cmp eax, [last_tick]
+    je .lp_noclock
+    mov [last_tick], eax
+    call app_music_tick                ; tick section of the main loop is skipped
+    mov eax, [ticks]
+    sub eax, [lock_tick]
+    cmp eax, 60                        ; poll the RTC once per second
+    jb .lp_noclock
+    mov eax, [ticks]
+    mov [lock_tick], eax
+    call read_rtc
+    call format_clock
+    call format_dclk
+    ; the lock screen shows HH:MM + the date only: redraw when either changed
+    push ecx
+    push esi
+    push edi
+    mov esi, bigt_buf
+    mov edi, lock_prev
+    mov ecx, 56
+    repe cmpsb
+    pop edi
+    pop esi
+    pop ecx
+    je .lp_noclock
+    push ecx
+    push esi
+    push edi
+    mov esi, bigt_buf
+    mov edi, lock_prev
+    mov ecx, 56
+    rep movsb
+    pop edi
+    pop esi
+    pop ecx
+    mov byte [lock_redraw], 1
+.lp_noclock:
+    call kbd_next_key
+    cmp eax, -1
+    je .lp_nomouse
+    jmp .lp_unlock
+.lp_nomouse:
+    cmp byte [mouse_lpress], 0
+    je .lp_nol
+    jmp .lp_unlock
+.lp_nol:
+    cmp byte [mouse_rpress], 0
+    je .lp_nom2
+.lp_unlock:
+    mov byte [lock_open], 0
+    mov byte [mouse_lpress], 0
+    mov byte [mouse_rpress], 0
+    call full_damage
+    jmp .lp_done
+.lp_nom2:
+    ; redraw only when the time changed or the screen just opened (a full
+    ; 1280x800 repaint on every 60 Hz wake burned ~15% CPU)
+    cmp byte [lock_redraw], 0
+    je .lp_done
+    mov byte [lock_redraw], 0
+    call draw_lock_screen
+.lp_done:
+    ret
+
+draw_lock_screen:
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, SCREEN_H, 0x000A1428
+    fill_rect_call [lfb_base], SCREEN_W, SCREEN_H, 0, 0, SCREEN_W, 3, 0x0038BDF8
+    push dword s_lock_tap
+    push dword font_bold
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 200
+    draw_text_call font_bold, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x007DD3FC, s_lock_tap
+    push dword bigt_buf
+    push dword font_clock
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 290
+    draw_text_clock_call font_clock, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x00F8FAFC, bigt_buf
+    push dword datebuf
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 455
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x009FB4D6, datebuf
+    push dword s_lock_hint
+    push dword font_ui
+    call text_width
+    add esp, 8
+    mov ecx, SCREEN_W
+    sub ecx, eax
+    shr ecx, 1
+    mov [sec_tx], ecx
+    mov dword [sec_ty], 560
+    draw_text_call font_ui, [lfb_base], SCREEN_W, SCREEN_H, [sec_tx], [sec_ty], 0x006B7C99, s_lock_hint
     ret
 
 ; ---------------------------------------------------------------------
@@ -3522,7 +3937,7 @@ update_hover:
     mov eax, [mouse_y]
     sub eax, SM_Y + SM_HDR
     jl .uh_sm_apply
-    mov ecx, 9 * SM_ITEM_H
+    mov ecx, 10 * SM_ITEM_H
     cmp eax, ecx
     jl .uh_sm_main
     sub eax, ecx
@@ -3959,6 +4374,8 @@ update_anim_windows:
     je .uaw_music
     cmp eax, APP_SNAKE
     je .uaw_snake
+    cmp eax, APP_TMGR
+    je .uaw_tmgr
     jmp .uaw_next
 .uaw_demos:
     mov eax, [edi + W_H]
@@ -4046,6 +4463,42 @@ update_anim_windows:
     add esp, 16
     jmp .uaw_next
 .uaw_snake_dmg:
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
+    push dword 0
+    call damage_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_tmgr:
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    mov eax, [edi + W_BUF]
+    push eax
+    call app_tmgr_anim
+    add esp, 12
+    test eax, eax
+    jz .uaw_next
+    call anim_top_ok
+    test eax, eax
+    jz .uaw_tmgr_dmg
+    mov eax, [edi + W_H]
+    sub eax, TITLE_H
+    push eax
+    mov eax, [edi + W_W]
+    push eax
+    push dword 0
+    push dword 0
+    call blit_win_part
+    add esp, 16
+    jmp .uaw_next
+.uaw_tmgr_dmg:
     mov eax, [edi + W_H]
     sub eax, TITLE_H
     push eax
@@ -4159,6 +4612,41 @@ init_gui:
     call vmm_poll
     ; ---- take the cursor off the screen before anything is redrawn ----
     call cursor_hide
+    ; ---- security hotkey / modal screens (Ctrl+Alt+Del style) ----
+    cmp byte [sec_hotkey], 0
+    je .ml_nohk
+    mov byte [sec_hotkey], 0
+    cmp byte [lock_open], 0
+    jne .ml_nohk               ; locked: hotkey ignored until unlocked
+    cmp byte [sec_screen_open], 0
+    je .ml_sec_open
+    mov byte [sec_screen_open], 0
+    call full_damage
+    jmp .ml_nohk
+.ml_sec_open:
+    mov byte [sec_screen_open], 1
+    mov dword [sec_sel], 0
+    mov dword [sec_hover], -1
+    mov byte [start_menu_open], 0
+    mov byte [ctx_open], 0
+    mov dword [sm_hover], -1
+    mov byte [sec_dirty], 1    ; first poll paints the screen
+    mov byte [mouse_lpress], 0 ; drop any press edge from before the hotkey
+    mov byte [mouse_rpress], 0
+    jmp .ml_nohk
+.ml_nohk:
+    cmp byte [sec_screen_open], 0
+    je .ml_nosec
+    call sec_screen_poll       ; modal: owns input + redraws the LFB
+    call cursor_show
+    jmp .main
+.ml_nosec:
+    cmp byte [lock_open], 0
+    je .ml_nolock
+    call lock_screen_poll
+    call cursor_show
+    jmp .main
+.ml_nolock:
     ; ---- input ----
     call handle_input
     call handle_keys
@@ -4226,8 +4714,33 @@ s_ttl_cal:      db "Calendar", 0
 s_ttl_settings: db "Settings", 0
 s_ttl_about:    db "About DemoOS", 0
 s_ttl_snake:    db "Snake", 0
+s_ttl_tmgr:     db "Task Manager", 0
+s_tm_cpu:       db "CPU", 0
+s_tm_mem:       db "Memory", 0
+s_tm_pct:       db "%", 0
+s_tm_run:       db "Running", 0
+s_tm_end:       db "End Task", 0
+s_tm_col_name:  db "Name", 0
+s_tm_col_stat:  db "Status", 0
+s_tm_col_mem:   db "Memory (KB)", 0
+s_tm_sys:       db "System", 0
+s_tm_desk:      db "Desktop Manager", 0
+s_tm_input:     db "Input Handler", 0
 s_sm_title:     db "DemoOS", 0
-s_sm_sub:       db "v2.1  Desktop", 0
+s_sm_sub:       db "v2.2  Desktop", 0
+s_lbl_tmgr:     db "Task Manager", 0
+; ---- security screen strings ----
+s_sec_sub:      db "Security options", 0
+s_sec_hint:     db "Esc or click outside to cancel", 0
+s_sec_lock:     db "Lock", 0
+s_sec_tmgr:     db "Task Manager", 0
+s_sec_restart:  db "Restart", 0
+s_sec_shut:     db "Shut down", 0
+s_sec_cancel:   db "Cancel", 0
+s_sec_opts:     dd s_sec_lock, s_sec_tmgr, s_sec_restart, s_sec_shut, s_sec_cancel
+; ---- lock screen strings ----
+s_lock_tap:     db "DemoOS is locked", 0
+s_lock_hint:    db "Click or press any key to unlock", 0
 s_ctx_focus:    db "Focus", 0
 s_ctx_restore:  db "Restore", 0
 s_ctx_minimize: db "Minimize", 0
