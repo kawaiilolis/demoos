@@ -1,4 +1,4 @@
-# Demo OS 2.0 launcher: starts QEMU with the Demo OS floppy image. The guest
+# Demo OS 2.2 launcher: starts QEMU with the Demo OS floppy image. The guest
 # runs a native VBE 1280x800x32 mode, so we size the QEMU window so its drawing
 # area is exactly 1280x800 (1:1, pixel-sharp, no scaling blur), centered on the
 # primary screen. Closing the QEMU window quits cleanly.

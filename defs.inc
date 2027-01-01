@@ -1,4 +1,4 @@
-; Shared constants and macros for DemoOS 2.0
+; Shared constants and macros for DemoOS 2.2
 
 SCREEN_W      equ 1280
 SCREEN_H      equ 800

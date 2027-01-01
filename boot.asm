@@ -1,5 +1,5 @@
 ; =====================================================================
-;  DEMO-OS 2.0 stage1 bootloader
+;  DEMO-OS 2.2 stage1 bootloader
 ;  Queries the BIOS floppy geometry (INT 13h AH=08h) and loads
 ;  KERNEL_SECTORS sectors starting at sector 2 of the disk into
 ;  0x1000:0000 (linear 0x10000), advancing ES by 0x1000 every time

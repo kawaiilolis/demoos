@@ -1,5 +1,5 @@
 ; =====================================================================
-;  DemoOS 2.0 - Interrupt-driven PS/2 input
+;  DemoOS 2.2 - Interrupt-driven PS/2 input
 ;  IDT + 8259 PIC + IRQ1 (keyboard) / IRQ12 (mouse) handlers.
 ;  Removes the mouse/keyboard ambiguity and the 1-byte-buffer drops of
 ;  polling: each PS/2 byte arrives as its own interrupt on the right line.

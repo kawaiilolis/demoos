@@ -1,5 +1,5 @@
 ; =====================================================================
-;  DemoOS 2.0 GUI: desktop, window manager, start menu, compositor
+;  DemoOS 2.2 GUI: desktop, window manager, start menu, compositor
 ;  Colours are 0x00RRGGBB. Macro args: [mem] for variables, bare label
 ;  for data/string addresses, bare imm/reg for values.
 ; =====================================================================

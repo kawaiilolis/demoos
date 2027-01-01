@@ -41,7 +41,7 @@ Cửa sổ dòng lệnh 60x20, gõ bằng bàn phím thật. Hỗ trợ Backspac
 |---|---|
 | `help` | Danh sách lệnh |
 | `clear` | Xoá màn hình |
-| `echo TEXT` | In ra TEXT (giữ nguyên chữ hoa/thường) |
+| `echo TEXT` | In ra TEXT (giữ nguyên chữ hoa/thường); `echo` không có TEXT thì in dòng trống |
 | `date` | Ngày hiện tại |
 | `time` | Giờ hiện tại |
 | `ver` | Phiên bản hệ điều hành |
@@ -81,8 +81,8 @@ Trình phát chip-tune với danh sách **4 bài**: `Sunrise`, `Moonlight`, `Neo
 Máy tính bỏ túi với bàn phím 4x5 (nút `=` rộng gấp đôi), màn hình 2 chữ số thập phân:
 
 - Cộng, trừ, nhân, chia; đổi dấu `+/-`; phần trăm `%`; `C` xoá về 0.
-- Chia cho 0 hoặc tràn số → hiện `Error`; bấm `C` để làm lại.
-- Dùng chuột hoặc bàn phím: số, `+ - * /`, `Enter`/`=`, `.`, `Esc`/`C`, Backspace.
+- Chia cho 0 hoặc tràn số → hiện `Error`; bấm `Esc` hoặc `C` để làm lại.
+- Dùng chuột hoặc bàn phím: số, `+ - * /`, `Enter`/`=`, `.`, `Esc`/`C` xoá hết, Backspace xoá chữ số cuối.
 
 ### 📅 Calendar
 

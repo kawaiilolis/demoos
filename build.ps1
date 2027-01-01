@@ -1,4 +1,4 @@
-# DEMO-OS 2.0 build script: assembles boot + 32-bit kernel, produces os.img
+# DEMO-OS 2.2 build script: assembles boot + 32-bit kernel, produces os.img
 $ErrorActionPreference = "Stop"
 $dir = $PSScriptRoot
 $nas = $null

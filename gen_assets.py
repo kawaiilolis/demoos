@@ -1,4 +1,4 @@
-# Generates DemoOS 2.0 assets:
+# Generates DemoOS 2.2 assets:
 #   font_ui.bin / font_bold.bin / font_mono.bin / font_big.bin
 #   icons32.bin, icons48.bin, cursor.bin
 #   sine.asm (unsigned sine table for plasma / visualizer)

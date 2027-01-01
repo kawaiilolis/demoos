@@ -1,5 +1,5 @@
 ; =====================================================================
-;  DemoOS 2.0 apps: content rendered into each window's offscreen buffer.
+;  DemoOS 2.2 apps: content rendered into each window's offscreen buffer.
 ;  render_window(buf, bw, bh, app_id)  -- cdecl 4 args
 ;  Each app_X(buf, bw, bh)             -- cdecl 3 args
 ; =====================================================================
@@ -3597,7 +3597,7 @@ s_tm_banner1:   db "DemoOS Terminal 2.2", 0
 s_tm_banner2:   db "Type 'help' to see the available commands.", 0
 s_tm_blank:     db 0
 
-s_cmd_echo5:  db "echo "
+s_cmd_echo:   db "echo"
 s_cmd_help:   db "help", 0
 s_cmd_clear:  db "clear", 0
 s_cmd_date:   db "date", 0
@@ -3835,7 +3835,13 @@ term_boot:
     mov edi, %2
     mov ecx, %3
     repe cmpsb
+    jne %%no
+    mov al, [ebx + %3]
+    test al, al
+    jz %1
+    cmp al, ' '
     je %1
+%%no:
 %endmacro
 
 ; term_exec: EDI = command line (lowercase in term_cmd)
@@ -3860,29 +3866,35 @@ term_exec:
     sub eax, term_cmd
     add eax, term_orig
     mov [te_orig], eax
-    ; "echo " prefix
+    ; "echo" command (bare or followed by text)
     mov esi, ebx
-    mov edi, s_cmd_echo5
-    mov ecx, 5
+    mov edi, s_cmd_echo
+    mov ecx, 4
     repe cmpsb
+    jne .tx_cmds
+    mov al, [ebx + 4]
+    test al, al
+    jz .tx_echo_blank
+    cmp al, ' '
     je .tx_echo
-    TEXACT .tx_help, s_cmd_help, 5
-    TEXACT .tx_clear, s_cmd_clear, 6
-    TEXACT .tx_date, s_cmd_date, 5
-    TEXACT .tx_time, s_cmd_time, 5
-    TEXACT .tx_ver, s_cmd_ver, 4
-    TEXACT .tx_ls, s_cmd_ls, 3
-    TEXACT .tx_whoami, s_cmd_whoami, 7
-    TEXACT .tx_uptime, s_cmd_uptime, 7
-    TEXACT .tx_reboot, s_cmd_reboot, 7
-    TEXACT .tx_paint, s_cmd_paint, 6
-    TEXACT .tx_music, s_cmd_music, 6
-    TEXACT .tx_demos, s_cmd_demos, 6
-    TEXACT .tx_calc, s_cmd_calc, 5
-    TEXACT .tx_cal, s_cmd_cal, 4
-    TEXACT .tx_sett, s_cmd_sett, 9
-    TEXACT .tx_about, s_cmd_about, 6
-    TEXACT .tx_snake, s_cmd_snake, 6
+.tx_cmds:
+    TEXACT .tx_help, s_cmd_help, 4
+    TEXACT .tx_clear, s_cmd_clear, 5
+    TEXACT .tx_date, s_cmd_date, 4
+    TEXACT .tx_time, s_cmd_time, 4
+    TEXACT .tx_ver, s_cmd_ver, 3
+    TEXACT .tx_ls, s_cmd_ls, 2
+    TEXACT .tx_whoami, s_cmd_whoami, 6
+    TEXACT .tx_uptime, s_cmd_uptime, 6
+    TEXACT .tx_reboot, s_cmd_reboot, 6
+    TEXACT .tx_paint, s_cmd_paint, 5
+    TEXACT .tx_music, s_cmd_music, 5
+    TEXACT .tx_demos, s_cmd_demos, 5
+    TEXACT .tx_calc, s_cmd_calc, 4
+    TEXACT .tx_cal, s_cmd_cal, 3
+    TEXACT .tx_sett, s_cmd_sett, 8
+    TEXACT .tx_about, s_cmd_about, 5
+    TEXACT .tx_snake, s_cmd_snake, 5
     TEXACT .tx_tmgr, s_cmd_tmgr, 4
     ; unknown command
     mov esi, s_tm_unk
@@ -3892,6 +3904,10 @@ term_exec:
     mov al, 10
     call term_putc
     mov esi, s_tm_unk2
+    call term_line
+    jmp .tx_done
+.tx_echo_blank:
+    mov esi, s_tm_blank
     call term_line
     jmp .tx_done
 .tx_echo:
@@ -5214,10 +5230,14 @@ app_calc_click:
 ; app_calc_key: EAX = key code
 app_calc_key:
     push ebx
+    push ecx
+    push edx
     mov ebx, eax
     cmp ebx, 10
     je .ck_eq
     cmp ebx, 8
+    je .ck_back
+    cmp ebx, 27
     je .ck_clear
     cmp ebx, '.'
     je .ck_dot
@@ -5280,7 +5300,52 @@ app_calc_key:
 .ck_clear:
     xor eax, eax
     call calc_apply
+    jmp .ck_done
+; Backspace: drop the last digit (or the decimal point) while typing
+.ck_back:
+    cmp byte [calc_err], 0
+    jne .ck_done
+    cmp byte [calc_new], 0
+    jne .ck_done
+    movzx ecx, byte [calc_dec]
+    test ecx, ecx
+    jz .ckb_int
+    cmp ecx, 1
+    je .ckb_dot
+    cmp ecx, 2
+    je .ckb_d1
+    ; 2 fractional digits -> 1 fractional digit
+    mov eax, [calc_cur]
+    mov ecx, 10
+    cdq
+    idiv ecx
+    imul eax, eax, 10
+    mov [calc_cur], eax
+    mov byte [calc_dec], 2
+    jmp .ck_done
+.ckb_d1:
+    ; 1 fractional digit -> bare decimal point
+    mov eax, [calc_cur]
+    mov ecx, 100
+    cdq
+    idiv ecx
+    imul eax, eax, 100
+    mov [calc_cur], eax
+    mov byte [calc_dec], 1
+    jmp .ck_done
+.ckb_dot:
+    mov byte [calc_dec], 0
+    jmp .ck_done
+.ckb_int:
+    mov eax, [calc_cur]
+    mov ecx, 1000
+    cdq
+    idiv ecx
+    imul eax, eax, 100
+    mov [calc_cur], eax
 .ck_done:
+    pop edx
+    pop ecx
     pop ebx
     ret
 
