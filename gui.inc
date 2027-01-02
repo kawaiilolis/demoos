@@ -2952,6 +2952,13 @@ handle_input:
 .hi_rclick:
     cmp byte [mouse_rpress], 0
     je .hi_done
+    ; right click during an active window/icon drag (LMB still held): ignore,
+    ; otherwise the context menu would pop up mid-drag and stay open after
+    ; the release
+    cmp dword [drag_win], -1
+    jne .hi_done
+    cmp dword [drag_icon], -1
+    jne .hi_done
     ; right click: dismiss the start menu, then pop the context menu
     cmp byte [start_menu_open], 0
     je .hi_r_nosm
@@ -3084,6 +3091,15 @@ soft_restart:
     mov dword [sec_hover], -1
     mov dword [tmgr_ctr], 0
     mov dword [tmgr_sel], -1
+    mov dword [tmgr_sel_id], -1
+    ; reset the calculator state too (README: Restart resets Calculator;
+    ; calc_inited alone did nothing because app_calc never read it)
+    mov dword [calc_acc], 0
+    mov dword [calc_cur], 0
+    mov byte [calc_op], 0
+    mov byte [calc_new], 0
+    mov byte [calc_dec], 0
+    mov byte [calc_err], 0
     pop edi
     pop ecx
     pop eax

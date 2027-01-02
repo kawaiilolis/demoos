@@ -669,6 +669,7 @@ TMG_BTN_W    equ 128
 TMG_BTN_H    equ 26
 
 tmgr_sel      dd -1               ; selected row (-1 = none)
+tmgr_sel_id   dd -1               ; stable W_ID of the selected window (-1 = none)
 tmgr_ctr      dd 0                ; animation tick counter
 tmgr_cpu      dd 12               ; current fake CPU %
 tmgr_mem      dd 38               ; current fake memory %
@@ -745,6 +746,27 @@ tmgr_find_win:
     pop ebx
     ret
 
+; tmgr_sel_validate: drop the Task Manager selection when the selected window
+; is gone or the list shifted under it (another window closed, so row indices
+; moved).  The row index alone is not stable, so the selection also remembers
+; the window's stable W_ID.  Clobbers EAX/ECX/EDX/EDI (callers must save EDI).
+tmgr_sel_validate:
+    cmp dword [tmgr_sel], TMG_SYS_N - 1
+    jle .tsv_ret                  ; -1 or a system row: nothing to validate
+    mov ecx, [tmgr_sel]
+    sub ecx, TMG_SYS_N
+    call tmgr_find_win            ; EDI = k-th open window, or 0
+    test edi, edi
+    jz .tsv_drop
+    mov eax, [edi + W_ID]
+    cmp eax, [tmgr_sel_id]
+    je .tsv_ret
+.tsv_drop:
+    mov dword [tmgr_sel], -1
+    mov dword [tmgr_sel_id], -1
+.tsv_ret:
+    ret
+
 ; tmgr_itoa: EAX = 0..99999 -> decimal string in tmgr_nbuf; EAX = pointer
 tmgr_itoa:
     mov edi, tmgr_nbuf + 10
@@ -770,6 +792,7 @@ app_tmgr:
     push ebx
     push esi
     push edi
+    call tmgr_sel_validate        ; stale selection -> cleared before drawing
     mov eax, [ebp+8]
     mov [tmgr_a], eax
     mov eax, [ebp+12]
@@ -958,6 +981,7 @@ app_tmgr:
 ; their window-struct argument.
 app_tmgr_click:
     push edi
+    call tmgr_sel_validate        ; stale selection must not act on End Task
     call tmgr_count_wins
     ; --- row hit? ---
     mov eax, [click_lx]
@@ -974,6 +998,15 @@ app_tmgr_click:
     cmp eax, [tmgr_f]
     jae .tmg_ck_btn
     mov [tmgr_sel], eax
+    ; remember the selected window's stable id (tmgr_sel_validate drops the
+    ; selection if the window list shifts under this row index later)
+    cmp eax, TMG_SYS_N - 1
+    jle .tmg_ck_done
+    mov ecx, eax
+    sub ecx, TMG_SYS_N
+    call tmgr_find_win            ; the row exists, so a window is there
+    mov eax, [edi + W_ID]
+    mov [tmgr_sel_id], eax
     jmp .tmg_ck_done
 .tmg_ck_btn:
     mov eax, [click_lx]
@@ -4465,7 +4498,10 @@ apply_wallpaper:
     push esi
     push edi
     call gen_wallpaper
-    call draw_desktop_icons
+    ; NOTE: do NOT call draw_desktop_icons here: desktop icons are drawn
+    ; dynamically by the compositor (draw_desktop_icons_rc) at their current
+    ; (movable) positions.  Baking them into BG at the default column left
+    ; ghost icons behind whenever an icon had been dragged away.
     call draw_panel_bg
     mov byte [dclk_dirty], 1
     call full_damage

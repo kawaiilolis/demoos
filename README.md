@@ -88,7 +88,7 @@ Máy tính bỏ túi với bàn phím 4x5 (nút `=` rộng gấp đôi), màn h�
 
 Lịch tháng hiện tại, đọc ngày giờ thật từ đồng hồ máy:
 
-- Lưới tháng với thứ Hai → Chủ Nhật, ngày hôm nay được tô sáng.
+- Lưới tháng với Chủ Nhật → thứ Bảy, ngày hôm nay được tô sáng.
 - Nút `<` / `>` chuyển tháng (qua năm mới được tính đúng năm nhuận), nút **Today** quay về hôm nay.
 - Bàn phím: mũi tên trái/phải chuyển tháng, lên/xuống chuyển năm, `T` về hôm nay.
 
